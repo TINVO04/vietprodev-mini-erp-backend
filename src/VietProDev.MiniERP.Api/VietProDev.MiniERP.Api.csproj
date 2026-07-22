@@ -5,6 +5,7 @@
     <LangVersion>12.0</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>aa7ab5d4-c1c0-44cd-831f-7bae1e7752a3</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
