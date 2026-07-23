@@ -27,4 +27,8 @@ public sealed class Product
     public Guid UnitId { get; set; }
 
     public Unit Unit { get; set; } = null!;
+
+    public Inventory? Inventory { get; set; }
+
+    public ICollection<StockTransaction> StockTransactions { get; set; } = [];
 }
