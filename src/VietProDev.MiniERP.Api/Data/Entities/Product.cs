@@ -31,4 +31,6 @@ public sealed class Product
     public Inventory? Inventory { get; set; }
 
     public ICollection<StockTransaction> StockTransactions { get; set; } = [];
+
+    public ICollection<PurchaseOrderItem> PurchaseOrderItems { get; set; } = [];
 }

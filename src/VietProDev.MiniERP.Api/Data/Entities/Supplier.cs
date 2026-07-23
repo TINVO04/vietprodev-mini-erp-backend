@@ -17,4 +17,6 @@ public sealed class Supplier
     public DateTimeOffset CreatedAtUtc { get; set; }
 
     public DateTimeOffset UpdatedAtUtc { get; set; }
+
+    public ICollection<PurchaseOrder> PurchaseOrders { get; set; } = [];
 }
