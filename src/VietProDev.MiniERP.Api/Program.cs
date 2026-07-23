@@ -1,5 +1,10 @@
+using FluentValidation;
+using FluentValidation.AspNetCore;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using VietProDev.MiniERP.Api.Contracts;
 using VietProDev.MiniERP.Api.Data;
+using VietProDev.MiniERP.Api.Middleware;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -10,8 +15,33 @@ var databaseConnectionString = builder.Configuration.GetConnectionString("Defaul
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(databaseConnectionString));
 
-builder.Services.AddControllers();
+builder.Services
+    .AddControllers()
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var errors = context.ModelState
+                .Where(entry => entry.Value?.Errors.Count > 0)
+                .ToDictionary(
+                    entry => entry.Key,
+                    entry => entry.Value!.Errors
+                        .Select(error => string.IsNullOrWhiteSpace(error.ErrorMessage)
+                            ? "The submitted value is invalid."
+                            : error.ErrorMessage)
+                        .Distinct()
+                        .ToArray());
+
+            var response = ApiResponse.FailureResult(
+                "One or more validation errors occurred.",
+                errors);
+
+            return new BadRequestObjectResult(response);
+        };
+    });
 builder.Services.AddAuthorization();
+builder.Services.AddFluentValidationAutoValidation();
+builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
@@ -23,6 +53,7 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+app.UseMiddleware<GlobalExceptionMiddleware>();
 app.UseAuthorization();
 
 app.MapControllers();
