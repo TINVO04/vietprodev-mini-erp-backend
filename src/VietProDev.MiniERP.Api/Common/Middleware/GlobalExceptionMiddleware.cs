@@ -1,9 +1,9 @@
 using FluentValidation;
 using Microsoft.AspNetCore.Mvc;
-using VietProDev.MiniERP.Api.Contracts;
-using VietProDev.MiniERP.Api.Exceptions;
+using VietProDev.MiniERP.Api.Common.Responses;
+using VietProDev.MiniERP.Api.Common.Exceptions;
 
-namespace VietProDev.MiniERP.Api.Middleware;
+namespace VietProDev.MiniERP.Api.Common.Middleware;
 
 public sealed class GlobalExceptionMiddleware(
     RequestDelegate next,

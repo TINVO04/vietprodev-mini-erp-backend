@@ -1,4 +1,4 @@
-namespace VietProDev.MiniERP.Api.Contracts;
+namespace VietProDev.MiniERP.Api.Common.Responses;
 
 public sealed record ApiResponse<T>(
     bool Success,

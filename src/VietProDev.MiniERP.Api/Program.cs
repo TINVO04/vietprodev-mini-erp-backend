@@ -1,10 +1,11 @@
 using FluentValidation;
-using FluentValidation.AspNetCore;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using VietProDev.MiniERP.Api.Contracts;
+using VietProDev.MiniERP.Api.Common.Middleware;
+using VietProDev.MiniERP.Api.Common.Responses;
+using VietProDev.MiniERP.Api.Common.Validation;
 using VietProDev.MiniERP.Api.Data;
-using VietProDev.MiniERP.Api.Middleware;
+using VietProDev.MiniERP.Api.Features.Customers;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -14,9 +15,11 @@ var databaseConnectionString = builder.Configuration.GetConnectionString("Defaul
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(databaseConnectionString));
+builder.Services.AddScoped<ICustomerService, CustomerService>();
 
+builder.Services.AddScoped<ValidationActionFilter>();
 builder.Services
-    .AddControllers()
+    .AddControllers(options => options.Filters.Add<ValidationActionFilter>())
     .ConfigureApiBehaviorOptions(options =>
     {
         options.InvalidModelStateResponseFactory = context =>
@@ -40,7 +43,6 @@ builder.Services
         };
     });
 builder.Services.AddAuthorization();
-builder.Services.AddFluentValidationAutoValidation();
 builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();

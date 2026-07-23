@@ -1,4 +1,4 @@
-namespace VietProDev.MiniERP.Api.Features.Customers.Contracts;
+namespace VietProDev.MiniERP.Api.Features.Customers.Dtos;
 
 public sealed record CustomerResponse(
     Guid Id,

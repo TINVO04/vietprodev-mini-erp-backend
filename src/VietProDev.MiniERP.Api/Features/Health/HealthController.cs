@@ -1,8 +1,8 @@
 using Microsoft.AspNetCore.Mvc;
-using VietProDev.MiniERP.Api.Contracts;
+using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.Health;
 
-namespace VietProDev.MiniERP.Api.Controllers;
+namespace VietProDev.MiniERP.Api.Features.Health;
 
 [ApiController]
 [Route("api/health")]
