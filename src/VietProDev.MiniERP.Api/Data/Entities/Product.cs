@@ -33,4 +33,6 @@ public sealed class Product
     public ICollection<StockTransaction> StockTransactions { get; set; } = [];
 
     public ICollection<PurchaseOrderItem> PurchaseOrderItems { get; set; } = [];
+
+    public ICollection<SalesOrderItem> SalesOrderItems { get; set; } = [];
 }
