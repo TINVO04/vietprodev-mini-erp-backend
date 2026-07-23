@@ -7,7 +7,9 @@ using VietProDev.MiniERP.Api.Features.Customers.Dtos;
 
 namespace VietProDev.MiniERP.Api.Features.Customers;
 
-public sealed class CustomerService(AppDbContext dbContext) : ICustomerService
+public sealed class CustomerService(
+    AppDbContext dbContext,
+    ILogger<CustomerService> logger) : ICustomerService
 {
     public async Task<CustomerResponse> CreateAsync(
         CreateCustomerRequest request,
@@ -32,6 +34,8 @@ public sealed class CustomerService(AppDbContext dbContext) : ICustomerService
         dbContext.Customers.Add(customer);
         await SaveChangesHandlingPhoneConflictAsync(cancellationToken);
 
+        logger.LogInformation("Customer {CustomerId} was created.", customer.Id);
+
         return MapToResponse(customer);
     }
 
@@ -40,6 +44,7 @@ public sealed class CustomerService(AppDbContext dbContext) : ICustomerService
     {
         return await dbContext.Customers
             .AsNoTracking()
+            .Where(customer => customer.IsActive)
             .OrderBy(customer => customer.Name)
             .ThenBy(customer => customer.Id)
             .Select(customer => new CustomerResponse(
@@ -60,7 +65,7 @@ public sealed class CustomerService(AppDbContext dbContext) : ICustomerService
     {
         var customer = await dbContext.Customers
             .AsNoTracking()
-            .Where(customer => customer.Id == id)
+            .Where(customer => customer.Id == id && customer.IsActive)
             .Select(customer => new CustomerResponse(
                 customer.Id,
                 customer.Name,
@@ -81,7 +86,9 @@ public sealed class CustomerService(AppDbContext dbContext) : ICustomerService
         CancellationToken cancellationToken = default)
     {
         var customer = await dbContext.Customers
-            .SingleOrDefaultAsync(customer => customer.Id == id, cancellationToken)
+            .SingleOrDefaultAsync(
+                customer => customer.Id == id && customer.IsActive,
+                cancellationToken)
             ?? throw new NotFoundException($"Customer '{id}' was not found.");
 
         var phone = NormalizeOptional(request.Phone);
@@ -95,6 +102,8 @@ public sealed class CustomerService(AppDbContext dbContext) : ICustomerService
 
         await SaveChangesHandlingPhoneConflictAsync(cancellationToken);
 
+        logger.LogInformation("Customer {CustomerId} was updated.", customer.Id);
+
         return MapToResponse(customer);
     }
 
@@ -103,7 +112,9 @@ public sealed class CustomerService(AppDbContext dbContext) : ICustomerService
         CancellationToken cancellationToken = default)
     {
         var customer = await dbContext.Customers
-            .SingleOrDefaultAsync(customer => customer.Id == id, cancellationToken)
+            .SingleOrDefaultAsync(
+                customer => customer.Id == id && customer.IsActive,
+                cancellationToken)
             ?? throw new NotFoundException($"Customer '{id}' was not found.");
 
         var hasSalesOrders = await dbContext.SalesOrders
@@ -112,24 +123,19 @@ public sealed class CustomerService(AppDbContext dbContext) : ICustomerService
 
         if (hasSalesOrders)
         {
+            logger.LogWarning(
+                "Soft delete was rejected for customer {CustomerId} because sales orders reference it.",
+                customer.Id);
+
             throw new ConflictException("Customer cannot be deleted because sales orders reference it.");
         }
 
-        dbContext.Customers.Remove(customer);
+        customer.IsActive = false;
+        customer.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
-        try
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException exception)
-            when (exception.InnerException is PostgresException
-            {
-                SqlState: PostgresErrorCodes.ForeignKeyViolation
-            })
-        {
-            throw new ConflictException(
-                "Customer cannot be deleted because sales orders reference it.");
-        }
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        logger.LogInformation("Customer {CustomerId} was soft deleted.", customer.Id);
     }
 
     private async Task EnsurePhoneIsUniqueAsync(
@@ -151,6 +157,8 @@ public sealed class CustomerService(AppDbContext dbContext) : ICustomerService
 
         if (phoneExists)
         {
+            logger.LogWarning("A customer phone conflict was detected.");
+
             throw CreatePhoneConflictException();
         }
     }
@@ -169,6 +177,11 @@ public sealed class CustomerService(AppDbContext dbContext) : ICustomerService
                 ConstraintName: "ux_customers_phone"
             })
         {
+            logger.LogWarning(
+                exception,
+                "The customer phone unique constraint {ConstraintName} was violated.",
+                "ux_customers_phone");
+
             throw CreatePhoneConflictException();
         }
     }

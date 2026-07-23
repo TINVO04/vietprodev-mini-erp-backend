@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using VietProDev.MiniERP.Api.Common.Exceptions;
+using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Customers;
 using VietProDev.MiniERP.Api.Features.Customers.Dtos;
@@ -14,7 +16,7 @@ public sealed class SupplierServiceTests
     public async Task CreateAsync_ValidRequest_CreatesSupplier()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new SupplierService(dbContext);
+        var service = CreateService(dbContext);
 
         var result = await service.CreateAsync(
             new CreateSupplierRequest(
@@ -35,7 +37,7 @@ public sealed class SupplierServiceTests
     public async Task CreateAsync_DuplicateSupplierPhone_ThrowsConflictException()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new SupplierService(dbContext);
+        var service = CreateService(dbContext);
         const string phone = "0911000002";
 
         await service.CreateAsync(new CreateSupplierRequest("Supplier One", null, phone, null));
@@ -50,7 +52,7 @@ public sealed class SupplierServiceTests
     public async Task UpdateAsync_DuplicateSupplierPhone_ThrowsConflictException()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new SupplierService(dbContext);
+        var service = CreateService(dbContext);
         var first = await service.CreateAsync(
             new CreateSupplierRequest("Supplier One", null, "0911000003", null));
         var second = await service.CreateAsync(
@@ -68,8 +70,10 @@ public sealed class SupplierServiceTests
     public async Task CustomerAndSupplier_CanUseSamePhone()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var customerService = new CustomerService(dbContext);
-        var supplierService = new SupplierService(dbContext);
+        var customerService = new CustomerService(
+            dbContext,
+            NullLogger<CustomerService>.Instance);
+        var supplierService = CreateService(dbContext);
         const string sharedPhone = "0909999999";
 
         var customer = await customerService.CreateAsync(
@@ -85,7 +89,7 @@ public sealed class SupplierServiceTests
     public async Task GetByIdAsync_MissingSupplier_ThrowsNotFoundException()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new SupplierService(dbContext);
+        var service = CreateService(dbContext);
 
         await Assert.ThrowsAsync<NotFoundException>(() => service.GetByIdAsync(Guid.NewGuid()));
     }
@@ -94,7 +98,7 @@ public sealed class SupplierServiceTests
     public async Task DeleteAsync_SupplierReferencedByPurchaseOrder_ThrowsConflictAndKeepsSupplier()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new SupplierService(dbContext);
+        var service = CreateService(dbContext);
         var supplier = await service.CreateAsync(
             new CreateSupplierRequest("Supplier One", null, "0911000005", null));
         var now = DateTimeOffset.UtcNow;
@@ -116,4 +120,55 @@ public sealed class SupplierServiceTests
 
         Assert.True(await dbContext.Suppliers.AnyAsync(item => item.Id == supplier.Id));
     }
+
+    [Fact]
+    public async Task DeleteAsync_UnreferencedSupplier_SoftDeletesAndHidesSupplier()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+        var supplier = await service.CreateAsync(
+            new CreateSupplierRequest("Supplier One", null, "0911000006", null));
+
+        await service.DeleteAsync(supplier.Id);
+
+        var persistedSupplier = await dbContext.Suppliers
+            .SingleAsync(item => item.Id == supplier.Id);
+        Assert.False(persistedSupplier.IsActive);
+        Assert.Equal(supplier.Phone, persistedSupplier.Phone);
+        await Assert.ThrowsAsync<NotFoundException>(() => service.GetByIdAsync(supplier.Id));
+        Assert.DoesNotContain(await service.GetAllAsync(), item => item.Id == supplier.Id);
+    }
+
+    [Fact]
+    public async Task CreateAsync_PhoneOwnedBySoftDeletedSupplier_ThrowsConflictException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+        const string phone = "0911000008";
+        var supplier = await service.CreateAsync(
+            new CreateSupplierRequest("Supplier One", null, phone, null));
+        await service.DeleteAsync(supplier.Id);
+
+        var exception = await Assert.ThrowsAsync<ConflictException>(() =>
+            service.CreateAsync(new CreateSupplierRequest("Supplier Two", null, phone, null)));
+
+        Assert.Equal("Supplier phone already exists.", exception.Message);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_SoftDeletedSupplier_ThrowsNotFoundException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+        var supplier = await service.CreateAsync(
+            new CreateSupplierRequest("Supplier One", null, "0911000007", null));
+        await service.DeleteAsync(supplier.Id);
+
+        await Assert.ThrowsAsync<NotFoundException>(() => service.UpdateAsync(
+            supplier.Id,
+            new UpdateSupplierRequest("Updated Supplier", null, supplier.Phone, null)));
+    }
+
+    private static SupplierService CreateService(AppDbContext dbContext) =>
+        new(dbContext, NullLogger<SupplierService>.Instance);
 }

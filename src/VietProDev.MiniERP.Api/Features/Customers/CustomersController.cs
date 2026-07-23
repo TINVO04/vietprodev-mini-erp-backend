@@ -79,6 +79,6 @@ public sealed class CustomersController(ICustomerService customerService) : Cont
 
         return Ok(ApiResponse<Guid>.SuccessResult(
             id,
-            "Customer deleted successfully."));
+            "Customer deactivated successfully."));
     }
 }

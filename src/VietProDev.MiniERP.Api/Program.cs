@@ -47,7 +47,8 @@ builder.Services
 builder.Services.AddAuthorization();
 builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddSwaggerGen(options =>
+    options.SupportNonNullableReferenceTypes());
 
 var app = builder.Build();
 

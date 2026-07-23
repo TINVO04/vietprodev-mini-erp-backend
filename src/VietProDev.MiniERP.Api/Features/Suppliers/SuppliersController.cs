@@ -79,6 +79,6 @@ public sealed class SuppliersController(ISupplierService supplierService) : Cont
 
         return Ok(ApiResponse<Guid>.SuccessResult(
             id,
-            "Supplier deleted successfully."));
+            "Supplier deactivated successfully."));
     }
 }

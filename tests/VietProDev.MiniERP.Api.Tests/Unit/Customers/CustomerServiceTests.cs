@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using VietProDev.MiniERP.Api.Common.Exceptions;
+using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Customers;
 using VietProDev.MiniERP.Api.Features.Customers.Dtos;
@@ -12,7 +14,7 @@ public sealed class CustomerServiceTests
     public async Task CreateAsync_ValidRequest_CreatesCustomer()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new CustomerService(dbContext);
+        var service = CreateService(dbContext);
 
         var result = await service.CreateAsync(
             new CreateCustomerRequest(
@@ -33,7 +35,7 @@ public sealed class CustomerServiceTests
     public async Task CreateAsync_DuplicateCustomerPhone_ThrowsConflictException()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new CustomerService(dbContext);
+        var service = CreateService(dbContext);
         const string phone = "0901000002";
 
         await service.CreateAsync(new CreateCustomerRequest("Customer One", null, phone, null));
@@ -48,7 +50,7 @@ public sealed class CustomerServiceTests
     public async Task UpdateAsync_DuplicateCustomerPhone_ThrowsConflictException()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new CustomerService(dbContext);
+        var service = CreateService(dbContext);
         var first = await service.CreateAsync(
             new CreateCustomerRequest("Customer One", null, "0901000003", null));
         var second = await service.CreateAsync(
@@ -66,7 +68,7 @@ public sealed class CustomerServiceTests
     public async Task GetByIdAsync_MissingCustomer_ThrowsNotFoundException()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new CustomerService(dbContext);
+        var service = CreateService(dbContext);
 
         await Assert.ThrowsAsync<NotFoundException>(() => service.GetByIdAsync(Guid.NewGuid()));
     }
@@ -75,7 +77,7 @@ public sealed class CustomerServiceTests
     public async Task DeleteAsync_CustomerReferencedBySalesOrder_ThrowsConflictAndKeepsCustomer()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new CustomerService(dbContext);
+        var service = CreateService(dbContext);
         var customer = await service.CreateAsync(
             new CreateCustomerRequest("Customer One", null, "0901000005", null));
         var now = DateTimeOffset.UtcNow;
@@ -98,4 +100,55 @@ public sealed class CustomerServiceTests
 
         Assert.True(await dbContext.Customers.AnyAsync(item => item.Id == customer.Id));
     }
+
+    [Fact]
+    public async Task DeleteAsync_UnreferencedCustomer_SoftDeletesAndHidesCustomer()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+        var customer = await service.CreateAsync(
+            new CreateCustomerRequest("Customer One", null, "0901000006", null));
+
+        await service.DeleteAsync(customer.Id);
+
+        var persistedCustomer = await dbContext.Customers
+            .SingleAsync(item => item.Id == customer.Id);
+        Assert.False(persistedCustomer.IsActive);
+        Assert.Equal(customer.Phone, persistedCustomer.Phone);
+        await Assert.ThrowsAsync<NotFoundException>(() => service.GetByIdAsync(customer.Id));
+        Assert.DoesNotContain(await service.GetAllAsync(), item => item.Id == customer.Id);
+    }
+
+    [Fact]
+    public async Task CreateAsync_PhoneOwnedBySoftDeletedCustomer_ThrowsConflictException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+        const string phone = "0901000008";
+        var customer = await service.CreateAsync(
+            new CreateCustomerRequest("Customer One", null, phone, null));
+        await service.DeleteAsync(customer.Id);
+
+        var exception = await Assert.ThrowsAsync<ConflictException>(() =>
+            service.CreateAsync(new CreateCustomerRequest("Customer Two", null, phone, null)));
+
+        Assert.Equal("Customer phone already exists.", exception.Message);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_SoftDeletedCustomer_ThrowsNotFoundException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+        var customer = await service.CreateAsync(
+            new CreateCustomerRequest("Customer One", null, "0901000007", null));
+        await service.DeleteAsync(customer.Id);
+
+        await Assert.ThrowsAsync<NotFoundException>(() => service.UpdateAsync(
+            customer.Id,
+            new UpdateCustomerRequest("Updated Customer", null, customer.Phone, null)));
+    }
+
+    private static CustomerService CreateService(AppDbContext dbContext) =>
+        new(dbContext, NullLogger<CustomerService>.Instance);
 }

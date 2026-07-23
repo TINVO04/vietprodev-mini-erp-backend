@@ -7,7 +7,9 @@ using VietProDev.MiniERP.Api.Features.Suppliers.Dtos;
 
 namespace VietProDev.MiniERP.Api.Features.Suppliers;
 
-public sealed class SupplierService(AppDbContext dbContext) : ISupplierService
+public sealed class SupplierService(
+    AppDbContext dbContext,
+    ILogger<SupplierService> logger) : ISupplierService
 {
     public async Task<SupplierResponse> CreateAsync(
         CreateSupplierRequest request,
@@ -32,6 +34,8 @@ public sealed class SupplierService(AppDbContext dbContext) : ISupplierService
         dbContext.Suppliers.Add(supplier);
         await SaveChangesHandlingPhoneConflictAsync(cancellationToken);
 
+        logger.LogInformation("Supplier {SupplierId} was created.", supplier.Id);
+
         return MapToResponse(supplier);
     }
 
@@ -40,6 +44,7 @@ public sealed class SupplierService(AppDbContext dbContext) : ISupplierService
     {
         return await dbContext.Suppliers
             .AsNoTracking()
+            .Where(supplier => supplier.IsActive)
             .OrderBy(supplier => supplier.Name)
             .ThenBy(supplier => supplier.Id)
             .Select(supplier => new SupplierResponse(
@@ -60,7 +65,7 @@ public sealed class SupplierService(AppDbContext dbContext) : ISupplierService
     {
         var supplier = await dbContext.Suppliers
             .AsNoTracking()
-            .Where(supplier => supplier.Id == id)
+            .Where(supplier => supplier.Id == id && supplier.IsActive)
             .Select(supplier => new SupplierResponse(
                 supplier.Id,
                 supplier.Name,
@@ -81,7 +86,9 @@ public sealed class SupplierService(AppDbContext dbContext) : ISupplierService
         CancellationToken cancellationToken = default)
     {
         var supplier = await dbContext.Suppliers
-            .SingleOrDefaultAsync(supplier => supplier.Id == id, cancellationToken)
+            .SingleOrDefaultAsync(
+                supplier => supplier.Id == id && supplier.IsActive,
+                cancellationToken)
             ?? throw new NotFoundException($"Supplier '{id}' was not found.");
 
         var phone = NormalizeOptional(request.Phone);
@@ -95,6 +102,8 @@ public sealed class SupplierService(AppDbContext dbContext) : ISupplierService
 
         await SaveChangesHandlingPhoneConflictAsync(cancellationToken);
 
+        logger.LogInformation("Supplier {SupplierId} was updated.", supplier.Id);
+
         return MapToResponse(supplier);
     }
 
@@ -103,7 +112,9 @@ public sealed class SupplierService(AppDbContext dbContext) : ISupplierService
         CancellationToken cancellationToken = default)
     {
         var supplier = await dbContext.Suppliers
-            .SingleOrDefaultAsync(supplier => supplier.Id == id, cancellationToken)
+            .SingleOrDefaultAsync(
+                supplier => supplier.Id == id && supplier.IsActive,
+                cancellationToken)
             ?? throw new NotFoundException($"Supplier '{id}' was not found.");
 
         var hasPurchaseOrders = await dbContext.PurchaseOrders
@@ -112,25 +123,20 @@ public sealed class SupplierService(AppDbContext dbContext) : ISupplierService
 
         if (hasPurchaseOrders)
         {
+            logger.LogWarning(
+                "Soft delete was rejected for supplier {SupplierId} because purchase orders reference it.",
+                supplier.Id);
+
             throw new ConflictException(
                 "Supplier cannot be deleted because purchase orders reference it.");
         }
 
-        dbContext.Suppliers.Remove(supplier);
+        supplier.IsActive = false;
+        supplier.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
-        try
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException exception)
-            when (exception.InnerException is PostgresException
-            {
-                SqlState: PostgresErrorCodes.ForeignKeyViolation
-            })
-        {
-            throw new ConflictException(
-                "Supplier cannot be deleted because purchase orders reference it.");
-        }
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        logger.LogInformation("Supplier {SupplierId} was soft deleted.", supplier.Id);
     }
 
     private async Task EnsurePhoneIsUniqueAsync(
@@ -152,6 +158,8 @@ public sealed class SupplierService(AppDbContext dbContext) : ISupplierService
 
         if (phoneExists)
         {
+            logger.LogWarning("A supplier phone conflict was detected.");
+
             throw CreatePhoneConflictException();
         }
     }
@@ -170,6 +178,11 @@ public sealed class SupplierService(AppDbContext dbContext) : ISupplierService
                 ConstraintName: "ux_suppliers_phone"
             })
         {
+            logger.LogWarning(
+                exception,
+                "The supplier phone unique constraint {ConstraintName} was violated.",
+                "ux_suppliers_phone");
+
             throw CreatePhoneConflictException();
         }
     }
