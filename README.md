@@ -134,6 +134,8 @@ Product response bao gồm `CategoryId`, `CategoryName`, `UnitId`, `UnitName` v�
 
 DELETE Product đặt `IsActive = false`; Product inactive bị ẩn khỏi list/detail và không thể cập nhật hoặc xóa lại.
 
+Các API danh sách hiện trả dữ liệu active theo phạm vi CRUD của từng challenge. Search, filter, pagination và pagination metadata được triển khai tập trung ở Challenge 09 để giữ contract nhất quán cho toàn bộ module.
+
 ## Automated tests
 
 Chạy toàn bộ test:
