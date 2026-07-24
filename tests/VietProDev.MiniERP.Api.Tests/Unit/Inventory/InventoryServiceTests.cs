@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
@@ -22,7 +23,7 @@ public sealed class InventoryServiceTests
             UpdatedAtUtc = updatedAtUtc
         });
         await dbContext.SaveChangesAsync();
-        var service = new InventoryService(dbContext);
+        var service = CreateService(dbContext);
 
         var result = await service.GetByProductIdAsync(product.Id);
 
@@ -38,7 +39,7 @@ public sealed class InventoryServiceTests
     {
         await using var dbContext = TestDbContextFactory.Create();
         var product = await SeedProductAsync(dbContext);
-        var service = new InventoryService(dbContext);
+        var service = CreateService(dbContext);
 
         var result = await service.GetByProductIdAsync(product.Id);
 
@@ -51,7 +52,7 @@ public sealed class InventoryServiceTests
     public async Task GetByProductIdAsync_MissingProduct_ThrowsNotFoundException()
     {
         await using var dbContext = TestDbContextFactory.Create();
-        var service = new InventoryService(dbContext);
+        var service = CreateService(dbContext);
 
         await Assert.ThrowsAsync<NotFoundException>(() =>
             service.GetByProductIdAsync(Guid.NewGuid()));
@@ -62,7 +63,7 @@ public sealed class InventoryServiceTests
     {
         await using var dbContext = TestDbContextFactory.Create();
         var product = await SeedProductAsync(dbContext, isActive: false);
-        var service = new InventoryService(dbContext);
+        var service = CreateService(dbContext);
 
         await Assert.ThrowsAsync<NotFoundException>(() =>
             service.GetByProductIdAsync(product.Id));
@@ -93,7 +94,7 @@ public sealed class InventoryServiceTests
         };
         dbContext.StockTransactions.AddRange(olderTransaction, newerTransaction);
         await dbContext.SaveChangesAsync();
-        var service = new InventoryService(dbContext);
+        var service = CreateService(dbContext);
 
         var result = await service.GetTransactionsAsync();
 
@@ -108,6 +109,74 @@ public sealed class InventoryServiceTests
             },
             transaction => Assert.Equal(olderTransaction.Id, transaction.Id));
     }
+
+    [Fact]
+    public async Task ImportAsync_ProductWithoutInventory_CreatesInventoryAndTransaction()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var product = await SeedProductAsync(dbContext);
+        var service = CreateService(dbContext);
+
+        var result = await service.ImportAsync(new(
+            product.Id,
+            10.500m,
+            "  Opening inventory balance  "));
+
+        Assert.Equal(10.500m, result.Quantity);
+        var inventory = await dbContext.Inventory.SingleAsync();
+        Assert.Equal(product.Id, inventory.ProductId);
+        Assert.Equal(10.500m, inventory.Quantity);
+
+        var transaction = await dbContext.StockTransactions.SingleAsync();
+        Assert.Equal(StockTransactionType.Import, transaction.Type);
+        Assert.Equal(10.500m, transaction.Quantity);
+        Assert.Equal("Opening inventory balance", transaction.Reason);
+    }
+
+    [Fact]
+    public async Task ImportAsync_ProductWithInventory_IncreasesQuantityAndCreatesTransaction()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var product = await SeedProductAsync(dbContext);
+        dbContext.Inventory.Add(new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Quantity = 5,
+            UpdatedAtUtc = DateTimeOffset.UtcNow.AddDays(-1)
+        });
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var result = await service.ImportAsync(new(
+            product.Id,
+            2.250m,
+            "Manual inventory import"));
+
+        Assert.Equal(7.250m, result.Quantity);
+        Assert.Equal(7.250m, (await dbContext.Inventory.SingleAsync()).Quantity);
+        Assert.Equal(1, await dbContext.StockTransactions.CountAsync());
+    }
+
+    [Fact]
+    public async Task ImportAsync_InactiveProduct_ThrowsWithoutCreatingInventoryOrTransaction()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var product = await SeedProductAsync(dbContext, isActive: false);
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.ImportAsync(new(
+                product.Id,
+                1,
+                "Manual inventory import")));
+
+        Assert.Empty(await dbContext.Inventory.ToListAsync());
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    private static InventoryService CreateService(AppDbContext dbContext) =>
+        new(dbContext, NullLogger<InventoryService>.Instance);
 
     private static async Task<Product> SeedProductAsync(
         AppDbContext dbContext,

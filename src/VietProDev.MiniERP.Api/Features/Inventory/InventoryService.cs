@@ -1,12 +1,99 @@
 using Microsoft.EntityFrameworkCore;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
+using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Inventory.Dtos;
 
 namespace VietProDev.MiniERP.Api.Features.Inventory;
 
-public sealed class InventoryService(AppDbContext dbContext) : IInventoryService
+public sealed class InventoryService(
+    AppDbContext dbContext,
+    ILogger<InventoryService> logger) : IInventoryService
 {
+    public async Task<InventoryResponse> ImportAsync(
+        InventoryMovementRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var product = await dbContext.Products
+            .SingleOrDefaultAsync(
+                product => product.Id == request.ProductId && product.IsActive,
+                cancellationToken)
+            ?? throw new NotFoundException($"Product '{request.ProductId}' was not found.");
+
+        var inventory = await dbContext.Inventory
+            .SingleOrDefaultAsync(
+                inventory => inventory.ProductId == request.ProductId,
+                cancellationToken);
+
+        var now = DateTimeOffset.UtcNow;
+        if (inventory is null)
+        {
+            inventory = new VietProDev.MiniERP.Api.Data.Entities.Inventory
+            {
+                Id = Guid.NewGuid(),
+                ProductId = product.Id,
+                Quantity = request.Quantity,
+                UpdatedAtUtc = now
+            };
+            dbContext.Inventory.Add(inventory);
+        }
+        else
+        {
+            inventory.Quantity += request.Quantity;
+            inventory.UpdatedAtUtc = now;
+        }
+
+        var stockTransaction = new StockTransaction
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Type = StockTransactionType.Import,
+            Quantity = request.Quantity,
+            Reason = request.Reason.Trim(),
+            CreatedAtUtc = now
+        };
+        dbContext.StockTransactions.Add(stockTransaction);
+
+        await using var transaction = dbContext.Database.IsRelational()
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+        }
+        catch (Exception exception)
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            logger.LogError(
+                exception,
+                "Inventory import failed for product {ProductId}; the transaction was rolled back.",
+                product.Id);
+            throw;
+        }
+
+        logger.LogInformation(
+            "Imported {Quantity} units into inventory for product {ProductId}. New quantity is {CurrentQuantity}.",
+            request.Quantity,
+            product.Id,
+            inventory.Quantity);
+
+        return new InventoryResponse(
+            product.Id,
+            product.Name,
+            product.Sku,
+            inventory.Quantity,
+            inventory.UpdatedAtUtc);
+    }
+
     public async Task<InventoryResponse> GetByProductIdAsync(
         Guid productId,
         CancellationToken cancellationToken = default)
