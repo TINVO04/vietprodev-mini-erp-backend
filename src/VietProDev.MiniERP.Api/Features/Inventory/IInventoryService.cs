@@ -8,6 +8,10 @@ public interface IInventoryService
         InventoryMovementRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<InventoryResponse> ExportAsync(
+        InventoryMovementRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<InventoryResponse> GetByProductIdAsync(
         Guid productId,
         CancellationToken cancellationToken = default);

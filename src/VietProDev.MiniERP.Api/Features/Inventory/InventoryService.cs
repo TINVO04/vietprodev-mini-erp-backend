@@ -94,6 +94,130 @@ public sealed class InventoryService(
             inventory.UpdatedAtUtc);
     }
 
+    public async Task<InventoryResponse> ExportAsync(
+        InventoryMovementRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var product = await dbContext.Products
+            .SingleOrDefaultAsync(
+                product => product.Id == request.ProductId && product.IsActive,
+                cancellationToken)
+            ?? throw new NotFoundException($"Product '{request.ProductId}' was not found.");
+
+        await using var transaction = dbContext.Database.IsRelational()
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            decimal currentQuantity;
+
+            if (dbContext.Database.IsRelational())
+            {
+                var affectedRows = await dbContext.Inventory
+                    .Where(inventory =>
+                        inventory.ProductId == product.Id &&
+                        inventory.Quantity >= request.Quantity)
+                    .ExecuteUpdateAsync(
+                        setters => setters
+                            .SetProperty(
+                                inventory => inventory.Quantity,
+                                inventory => inventory.Quantity - request.Quantity)
+                            .SetProperty(
+                                inventory => inventory.UpdatedAtUtc,
+                                now),
+                        cancellationToken);
+
+                if (affectedRows == 0)
+                {
+                    logger.LogWarning(
+                        "Inventory export rejected for product {ProductId}: requested quantity {RequestedQuantity} exceeds available stock or inventory does not exist.",
+                        product.Id,
+                        request.Quantity);
+                    throw CreateInsufficientInventoryException(product.Id);
+                }
+
+                currentQuantity = await dbContext.Inventory
+                    .AsNoTracking()
+                    .Where(inventory => inventory.ProductId == product.Id)
+                    .Select(inventory => inventory.Quantity)
+                    .SingleAsync(cancellationToken);
+            }
+            else
+            {
+                var inventory = await dbContext.Inventory
+                    .SingleOrDefaultAsync(
+                        inventory => inventory.ProductId == product.Id,
+                        cancellationToken);
+
+                if (inventory is null || inventory.Quantity < request.Quantity)
+                {
+                    logger.LogWarning(
+                        "Inventory export rejected for product {ProductId}: requested quantity {RequestedQuantity} exceeds available stock or inventory does not exist.",
+                        product.Id,
+                        request.Quantity);
+                    throw CreateInsufficientInventoryException(product.Id);
+                }
+
+                inventory.Quantity -= request.Quantity;
+                inventory.UpdatedAtUtc = now;
+                currentQuantity = inventory.Quantity;
+            }
+
+            dbContext.StockTransactions.Add(new StockTransaction
+            {
+                Id = Guid.NewGuid(),
+                ProductId = product.Id,
+                Type = StockTransactionType.Export,
+                Quantity = request.Quantity,
+                Reason = request.Reason.Trim(),
+                CreatedAtUtc = now
+            });
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            logger.LogInformation(
+                "Exported {Quantity} units from inventory for product {ProductId}. New quantity is {CurrentQuantity}.",
+                request.Quantity,
+                product.Id,
+                currentQuantity);
+
+            return new InventoryResponse(
+                product.Id,
+                product.Name,
+                product.Sku,
+                currentQuantity,
+                now);
+        }
+        catch (ConflictException)
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            throw;
+        }
+        catch (Exception exception)
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            logger.LogError(
+                exception,
+                "Inventory export failed for product {ProductId}; the transaction was rolled back.",
+                request.ProductId);
+            throw;
+        }
+    }
+
     public async Task<InventoryResponse> GetByProductIdAsync(
         Guid productId,
         CancellationToken cancellationToken = default)
@@ -133,4 +257,7 @@ public sealed class InventoryService(
                 transaction.CreatedAtUtc))
             .ToListAsync(cancellationToken);
     }
+
+    private static ConflictException CreateInsufficientInventoryException(Guid productId) =>
+        new($"Insufficient inventory for product '{productId}'.");
 }
