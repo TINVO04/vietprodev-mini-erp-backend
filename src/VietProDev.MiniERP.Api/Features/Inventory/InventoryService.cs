@@ -15,44 +15,11 @@ public sealed class InventoryService(
         CancellationToken cancellationToken = default)
     {
         var product = await dbContext.Products
+            .AsNoTracking()
             .SingleOrDefaultAsync(
                 product => product.Id == request.ProductId && product.IsActive,
                 cancellationToken)
             ?? throw new NotFoundException($"Product '{request.ProductId}' was not found.");
-
-        var inventory = await dbContext.Inventory
-            .SingleOrDefaultAsync(
-                inventory => inventory.ProductId == request.ProductId,
-                cancellationToken);
-
-        var now = DateTimeOffset.UtcNow;
-        if (inventory is null)
-        {
-            inventory = new VietProDev.MiniERP.Api.Data.Entities.Inventory
-            {
-                Id = Guid.NewGuid(),
-                ProductId = product.Id,
-                Quantity = request.Quantity,
-                UpdatedAtUtc = now
-            };
-            dbContext.Inventory.Add(inventory);
-        }
-        else
-        {
-            inventory.Quantity += request.Quantity;
-            inventory.UpdatedAtUtc = now;
-        }
-
-        var stockTransaction = new StockTransaction
-        {
-            Id = Guid.NewGuid(),
-            ProductId = product.Id,
-            Type = StockTransactionType.Import,
-            Quantity = request.Quantity,
-            Reason = request.Reason.Trim(),
-            CreatedAtUtc = now
-        };
-        dbContext.StockTransactions.Add(stockTransaction);
 
         await using var transaction = dbContext.Database.IsRelational()
             ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
@@ -60,17 +27,90 @@ public sealed class InventoryService(
 
         try
         {
+            var now = DateTimeOffset.UtcNow;
+            decimal currentQuantity;
+
+            if (dbContext.Database.IsRelational())
+            {
+                var inventoryId = Guid.NewGuid();
+                await dbContext.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    INSERT INTO inventory (id, product_id, quantity, updated_at_utc)
+                    VALUES ({inventoryId}, {product.Id}, {request.Quantity}, {now})
+                    ON CONFLICT (product_id)
+                    DO UPDATE SET
+                        quantity = inventory.quantity + EXCLUDED.quantity,
+                        updated_at_utc = EXCLUDED.updated_at_utc;
+                    """,
+                    cancellationToken);
+
+                currentQuantity = await dbContext.Inventory
+                    .AsNoTracking()
+                    .Where(inventory => inventory.ProductId == product.Id)
+                    .Select(inventory => inventory.Quantity)
+                    .SingleAsync(cancellationToken);
+            }
+            else
+            {
+                var inventory = await dbContext.Inventory
+                    .SingleOrDefaultAsync(
+                        inventory => inventory.ProductId == product.Id,
+                        cancellationToken);
+
+                if (inventory is null)
+                {
+                    inventory = new VietProDev.MiniERP.Api.Data.Entities.Inventory
+                    {
+                        Id = Guid.NewGuid(),
+                        ProductId = product.Id,
+                        Quantity = request.Quantity,
+                        UpdatedAtUtc = now
+                    };
+                    dbContext.Inventory.Add(inventory);
+                }
+                else
+                {
+                    inventory.Quantity += request.Quantity;
+                    inventory.UpdatedAtUtc = now;
+                }
+
+                currentQuantity = inventory.Quantity;
+            }
+
+            dbContext.StockTransactions.Add(new StockTransaction
+            {
+                Id = Guid.NewGuid(),
+                ProductId = product.Id,
+                Type = StockTransactionType.Import,
+                Quantity = request.Quantity,
+                Reason = request.Reason.Trim(),
+                CreatedAtUtc = now
+            });
+
             await dbContext.SaveChangesAsync(cancellationToken);
             if (transaction is not null)
             {
                 await transaction.CommitAsync(cancellationToken);
             }
+
+            logger.LogInformation(
+                "Imported {Quantity} units into inventory for product {ProductId}. New quantity is {CurrentQuantity}.",
+                request.Quantity,
+                product.Id,
+                currentQuantity);
+
+            return new InventoryResponse(
+                product.Id,
+                product.Name,
+                product.Sku,
+                currentQuantity,
+                now);
         }
         catch (Exception exception)
         {
             if (transaction is not null)
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(CancellationToken.None);
             }
 
             logger.LogError(
@@ -79,19 +119,6 @@ public sealed class InventoryService(
                 product.Id);
             throw;
         }
-
-        logger.LogInformation(
-            "Imported {Quantity} units into inventory for product {ProductId}. New quantity is {CurrentQuantity}.",
-            request.Quantity,
-            product.Id,
-            inventory.Quantity);
-
-        return new InventoryResponse(
-            product.Id,
-            product.Name,
-            product.Sku,
-            inventory.Quantity,
-            inventory.UpdatedAtUtc);
     }
 
     public async Task<InventoryResponse> ExportAsync(
@@ -99,6 +126,7 @@ public sealed class InventoryService(
         CancellationToken cancellationToken = default)
     {
         var product = await dbContext.Products
+            .AsNoTracking()
             .SingleOrDefaultAsync(
                 product => product.Id == request.ProductId && product.IsActive,
                 cancellationToken)
@@ -198,7 +226,7 @@ public sealed class InventoryService(
         {
             if (transaction is not null)
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(CancellationToken.None);
             }
 
             throw;
@@ -207,7 +235,7 @@ public sealed class InventoryService(
         {
             if (transaction is not null)
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(CancellationToken.None);
             }
 
             logger.LogError(
