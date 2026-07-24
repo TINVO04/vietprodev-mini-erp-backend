@@ -1,3 +1,5 @@
+using VietProDev.MiniERP.Api.Features.Categories.Dtos;
+using VietProDev.MiniERP.Api.Features.Categories.Validators;
 using VietProDev.MiniERP.Api.Features.Customers.Dtos;
 using VietProDev.MiniERP.Api.Features.Customers.Validators;
 using VietProDev.MiniERP.Api.Features.Suppliers.Dtos;
@@ -7,6 +9,28 @@ namespace VietProDev.MiniERP.Api.Tests;
 
 public sealed class ValidationTests
 {
+    [Fact]
+    public async Task CreateCategory_WhitespaceName_IsInvalid()
+    {
+        var validator = new CreateCategoryRequestValidator();
+        var request = new CreateCategoryRequest("   ", null);
+
+        var result = await validator.ValidateAsync(request);
+
+        Assert.Contains(result.Errors, error => error.PropertyName == nameof(request.Name));
+    }
+
+    [Fact]
+    public async Task UpdateCategory_DescriptionExceedsMaximumLength_IsInvalid()
+    {
+        var validator = new UpdateCategoryRequestValidator();
+        var request = new UpdateCategoryRequest("Category", new string('x', 501));
+
+        var result = await validator.ValidateAsync(request);
+
+        Assert.Contains(result.Errors, error => error.PropertyName == nameof(request.Description));
+    }
+
     [Fact]
     public async Task CreateCustomer_WhitespaceName_IsInvalid()
     {

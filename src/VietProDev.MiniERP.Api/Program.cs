@@ -5,6 +5,7 @@ using VietProDev.MiniERP.Api.Common.Middleware;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Common.Validation;
 using VietProDev.MiniERP.Api.Data;
+using VietProDev.MiniERP.Api.Features.Categories;
 using VietProDev.MiniERP.Api.Features.Customers;
 using VietProDev.MiniERP.Api.Features.Suppliers;
 
@@ -16,6 +17,7 @@ var databaseConnectionString = builder.Configuration.GetConnectionString("Defaul
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(databaseConnectionString));
+builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<ICustomerService, CustomerService>();
 builder.Services.AddScoped<ISupplierService, SupplierService>();
 
