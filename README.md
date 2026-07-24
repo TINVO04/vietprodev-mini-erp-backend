@@ -8,12 +8,13 @@ Nền tảng hiện có:
 - Schema Mini ERP, initial migration, SQL khởi tạo và sample data của Challenge 01.
 - Swagger/OpenAPI.
 - Unified API response và global exception handling.
-- Structured logging cho các nghiệp vụ Customer, Supplier, Category, Unit và Product quan trọng.
+- Structured logging cho các nghiệp vụ Customer, Supplier, Category, Unit, Product và Inventory quan trọng.
 - Customer CRUD API với deactivation (soft delete).
 - Supplier CRUD API với deactivation (soft delete).
 - Category CRUD API với deactivation (soft delete).
 - Unit CRUD API với deactivation (soft delete).
 - Product CRUD API với deactivation (soft delete) và thông tin Category/Unit trong response.
+- Inventory API để nhập kho, xuất kho, xem tồn theo Product và xem lịch sử giao dịch.
 - FluentValidation cho request DTO.
 - Automated tests bằng xUnit.
 - `GET /api/health`.
@@ -138,6 +139,31 @@ DELETE Product chỉ thực hiện deactivation (soft delete) bằng cách đặ
 
 Các API danh sách hiện trả dữ liệu active theo phạm vi CRUD của từng challenge. Search, filter, pagination và pagination metadata được triển khai tập trung ở Challenge 09 để giữ contract nhất quán cho toàn bộ module.
 
+## Inventory API
+
+```text
+POST /api/inventory/import
+POST /api/inventory/export
+GET  /api/inventory/products/{productId}
+GET  /api/inventory/transactions
+```
+
+Mỗi request nhập hoặc xuất kho yêu cầu `ProductId`, `Quantity` lớn hơn 0 với tối đa 3 chữ số thập phân và `Reason` rõ ràng. Chỉ Product đang active mới được thao tác. Product chưa có Inventory được xem là tồn kho bằng 0 khi đọc; lần import đầu tiên sẽ tạo Inventory, còn export sẽ bị từ chối.
+
+Mỗi lần nhập/xuất thành công cập nhật Inventory và tạo đúng một StockTransaction trong cùng database transaction. Export dùng atomic conditional update trên PostgreSQL (`quantity >= requested quantity`) để ngăn tồn kho âm và bảo vệ khi có nhiều request xuất đồng thời. Request thiếu tồn trả HTTP 409 và không tạo lịch sử giao dịch.
+
+Lịch sử kho được sắp xếp mới nhất trước, projection trực tiếp kèm tên/SKU Product trong một truy vấn để tránh N+1. Search, filter và pagination cho lịch sử được bổ sung tập trung ở Challenge 09.
+
+Ví dụ nhập kho:
+
+```json
+{
+  "productId": "70000000-0000-0000-0000-000000000001",
+  "quantity": 10.500,
+  "reason": "Opening inventory balance"
+}
+```
+
 ## Automated tests
 
 Chạy toàn bộ test:
@@ -146,7 +172,7 @@ Chạy toàn bộ test:
 dotnet test VietProDev.MiniERP.sln --configuration Release
 ```
 
-Test project bao phủ validation, email normalization, uniqueness, not-found, success cases, deactivation, active Category/Unit reference và các quy tắc không deactivate dữ liệu đang được tham chiếu.
+Test project bao phủ validation, email normalization, uniqueness, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử và các quy tắc không deactivate dữ liệu đang được tham chiếu.
 
 ## Health API
 
