@@ -1,0 +1,13 @@
+using VietProDev.MiniERP.Api.Features.Inventory.Dtos;
+
+namespace VietProDev.MiniERP.Api.Features.Inventory;
+
+public interface IInventoryService
+{
+    Task<InventoryResponse> GetByProductIdAsync(
+        Guid productId,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<StockTransactionResponse>> GetTransactionsAsync(
+        CancellationToken cancellationToken = default);
+}
