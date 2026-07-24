@@ -4,11 +4,35 @@ using VietProDev.MiniERP.Api.Features.Customers.Dtos;
 using VietProDev.MiniERP.Api.Features.Customers.Validators;
 using VietProDev.MiniERP.Api.Features.Suppliers.Dtos;
 using VietProDev.MiniERP.Api.Features.Suppliers.Validators;
+using VietProDev.MiniERP.Api.Features.Units.Dtos;
+using VietProDev.MiniERP.Api.Features.Units.Validators;
 
 namespace VietProDev.MiniERP.Api.Tests;
 
 public sealed class ValidationTests
 {
+    [Fact]
+    public async Task CreateUnit_WhitespaceName_IsInvalid()
+    {
+        var validator = new CreateUnitRequestValidator();
+        var request = new CreateUnitRequest("   ", null);
+
+        var result = await validator.ValidateAsync(request);
+
+        Assert.Contains(result.Errors, error => error.PropertyName == nameof(request.Name));
+    }
+
+    [Fact]
+    public async Task UpdateUnit_SymbolExceedsMaximumLength_IsInvalid()
+    {
+        var validator = new UpdateUnitRequestValidator();
+        var request = new UpdateUnitRequest("Piece", new string('x', 21));
+
+        var result = await validator.ValidateAsync(request);
+
+        Assert.Contains(result.Errors, error => error.PropertyName == nameof(request.Symbol));
+    }
+
     [Fact]
     public async Task CreateCategory_WhitespaceName_IsInvalid()
     {

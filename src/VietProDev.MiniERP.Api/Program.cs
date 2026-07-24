@@ -8,6 +8,7 @@ using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Features.Categories;
 using VietProDev.MiniERP.Api.Features.Customers;
 using VietProDev.MiniERP.Api.Features.Suppliers;
+using VietProDev.MiniERP.Api.Features.Units;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,6 +21,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<ICustomerService, CustomerService>();
 builder.Services.AddScoped<ISupplierService, SupplierService>();
+builder.Services.AddScoped<IUnitService, UnitService>();
 
 builder.Services.AddScoped<ValidationActionFilter>();
 builder.Services
