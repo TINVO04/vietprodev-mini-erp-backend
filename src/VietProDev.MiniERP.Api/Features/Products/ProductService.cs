@@ -111,6 +111,7 @@ public sealed class ProductService(
         CancellationToken cancellationToken = default)
     {
         await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+        await LockProductAsync(id, cancellationToken);
 
         var product = await dbContext.Products
             .SingleOrDefaultAsync(
@@ -149,6 +150,9 @@ public sealed class ProductService(
         Guid id,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+        await LockProductAsync(id, cancellationToken);
+
         var product = await dbContext.Products
             .SingleOrDefaultAsync(
                 product => product.Id == id && product.IsActive,
@@ -159,6 +163,11 @@ public sealed class ProductService(
         product.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         logger.LogInformation("Product {ProductId} was deactivated.", product.Id);
     }
@@ -243,6 +252,20 @@ public sealed class ProductService(
 
         await dbContext.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT id FROM units WHERE id = {unitId} FOR UPDATE",
+            cancellationToken);
+    }
+
+    private async Task LockProductAsync(
+        Guid productId,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM products WHERE id = {productId} FOR UPDATE",
             cancellationToken);
     }
 

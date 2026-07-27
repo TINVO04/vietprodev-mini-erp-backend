@@ -5,6 +5,8 @@ namespace VietProDev.MiniERP.Api.Features.Inventory.Validators;
 
 public sealed class InventoryMovementRequestValidator : AbstractValidator<InventoryMovementRequest>
 {
+    private const decimal MaximumQuantity = 999_999_999_999_999.999m;
+
     public InventoryMovementRequestValidator()
     {
         RuleFor(request => request.ProductId)
@@ -15,7 +17,11 @@ public sealed class InventoryMovementRequestValidator : AbstractValidator<Invent
             .GreaterThan(0)
             .WithMessage("Inventory quantity must be greater than zero.")
             .Must(HaveAtMostThreeDecimalPlaces)
-            .WithMessage("Inventory quantity must not have more than 3 decimal places.");
+            .WithMessage("Inventory quantity must not have more than 3 decimal places.")
+            .PrecisionScale(18, 3, false)
+            .WithMessage("Inventory quantity must have at most 15 integer digits and 3 decimal places.")
+            .LessThanOrEqualTo(MaximumQuantity)
+            .WithMessage($"Inventory quantity must not exceed {MaximumQuantity}.");
 
         RuleFor(request => request.Reason)
             .NotEmpty()

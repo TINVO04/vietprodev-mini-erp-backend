@@ -131,6 +131,8 @@ public sealed class InventoryServiceTests
         Assert.Equal(StockTransactionType.Import, transaction.Type);
         Assert.Equal(10.500m, transaction.Quantity);
         Assert.Equal("Opening inventory balance", transaction.Reason);
+        Assert.Equal("MANUAL", transaction.ReferenceType);
+        Assert.Null(transaction.ReferenceId);
     }
 
     [Fact]
@@ -194,6 +196,8 @@ public sealed class InventoryServiceTests
         Assert.Equal(StockTransactionType.Export, transaction.Type);
         Assert.Equal(3.250m, transaction.Quantity);
         Assert.Equal("Manual inventory export", transaction.Reason);
+        Assert.Equal("MANUAL", transaction.ReferenceType);
+        Assert.Null(transaction.ReferenceId);
     }
 
     [Fact]

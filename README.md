@@ -148,9 +148,9 @@ GET  /api/inventory/products/{productId}
 GET  /api/inventory/transactions
 ```
 
-Mỗi request nhập hoặc xuất kho yêu cầu `ProductId`, `Quantity` lớn hơn 0 với tối đa 3 chữ số thập phân và `Reason` rõ ràng. Chỉ Product đang active mới được thao tác. Product chưa có Inventory được xem là tồn kho bằng 0 khi đọc; lần import đầu tiên sẽ tạo Inventory, còn export sẽ bị từ chối.
+Mỗi request nhập hoặc xuất kho yêu cầu `ProductId`, `Quantity` phù hợp PostgreSQL `numeric(18,3)`: lớn hơn 0, tối đa 3 chữ số thập phân và không vượt `999,999,999,999,999.999`; `Reason` phải rõ ràng. Product chưa có Inventory được xem là tồn kho bằng 0 khi đọc; lần import đầu tiên sẽ tạo Inventory, còn export sẽ bị từ chối.
 
-Mỗi lần nhập/xuất thành công cập nhật Inventory và tạo đúng một StockTransaction trong cùng database transaction. Export dùng atomic conditional update trên PostgreSQL (`quantity >= requested quantity`) để ngăn tồn kho âm và bảo vệ khi có nhiều request xuất đồng thời. Request thiếu tồn trả HTTP 409 và không tạo lịch sử giao dịch.
+Mỗi lần nhập/xuất bắt đầu database transaction, khóa Product row bằng PostgreSQL `FOR UPDATE` rồi kiểm tra Product vẫn active trước khi cập nhật Inventory. Product deactivation và Product update cũng khóa cùng row, ngăn import/export hoàn tất đồng thời với deactivation. Giao dịch thành công cập nhật Inventory và tạo đúng một StockTransaction với `ReferenceType = MANUAL`, `ReferenceId = null` trong cùng transaction. Export dùng atomic conditional update (`quantity >= requested quantity`) để ngăn tồn kho âm và bảo vệ khi có nhiều request xuất đồng thời. Request thiếu tồn trả HTTP 409 và không tạo lịch sử giao dịch.
 
 Lịch sử kho được sắp xếp mới nhất trước, projection trực tiếp kèm tên/SKU Product trong một truy vấn để tránh N+1. Search, filter và pagination cho lịch sử được bổ sung tập trung ở Challenge 09.
 

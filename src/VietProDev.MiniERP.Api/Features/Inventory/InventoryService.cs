@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
@@ -10,23 +11,19 @@ public sealed class InventoryService(
     AppDbContext dbContext,
     ILogger<InventoryService> logger) : IInventoryService
 {
+    private const string ManualReferenceType = "MANUAL";
+
     public async Task<InventoryResponse> ImportAsync(
         InventoryMovementRequest request,
         CancellationToken cancellationToken = default)
     {
-        var product = await dbContext.Products
-            .AsNoTracking()
-            .SingleOrDefaultAsync(
-                product => product.Id == request.ProductId && product.IsActive,
-                cancellationToken)
-            ?? throw new NotFoundException($"Product '{request.ProductId}' was not found.");
-
-        await using var transaction = dbContext.Database.IsRelational()
-            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
-            : null;
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
 
         try
         {
+            var product = await GetActiveProductForMovementAsync(
+                request.ProductId,
+                cancellationToken);
             var now = DateTimeOffset.UtcNow;
             decimal currentQuantity;
 
@@ -84,6 +81,7 @@ public sealed class InventoryService(
                 Type = StockTransactionType.Import,
                 Quantity = request.Quantity,
                 Reason = request.Reason.Trim(),
+                ReferenceType = ManualReferenceType,
                 CreatedAtUtc = now
             });
 
@@ -116,7 +114,7 @@ public sealed class InventoryService(
             logger.LogError(
                 exception,
                 "Inventory import failed for product {ProductId}; the transaction was rolled back.",
-                product.Id);
+                request.ProductId);
             throw;
         }
     }
@@ -125,19 +123,13 @@ public sealed class InventoryService(
         InventoryMovementRequest request,
         CancellationToken cancellationToken = default)
     {
-        var product = await dbContext.Products
-            .AsNoTracking()
-            .SingleOrDefaultAsync(
-                product => product.Id == request.ProductId && product.IsActive,
-                cancellationToken)
-            ?? throw new NotFoundException($"Product '{request.ProductId}' was not found.");
-
-        await using var transaction = dbContext.Database.IsRelational()
-            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
-            : null;
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
 
         try
         {
+            var product = await GetActiveProductForMovementAsync(
+                request.ProductId,
+                cancellationToken);
             var now = DateTimeOffset.UtcNow;
             decimal currentQuantity;
 
@@ -200,6 +192,7 @@ public sealed class InventoryService(
                 Type = StockTransactionType.Export,
                 Quantity = request.Quantity,
                 Reason = request.Reason.Trim(),
+                ReferenceType = ManualReferenceType,
                 CreatedAtUtc = now
             });
 
@@ -284,6 +277,42 @@ public sealed class InventoryService(
                 transaction.ReferenceId,
                 transaction.CreatedAtUtc))
             .ToListAsync(cancellationToken);
+    }
+
+    private async Task<Product> GetActiveProductForMovementAsync(
+        Guid productId,
+        CancellationToken cancellationToken)
+    {
+        await LockProductAsync(productId, cancellationToken);
+
+        return await dbContext.Products
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                product => product.Id == productId && product.IsActive,
+                cancellationToken)
+            ?? throw new NotFoundException($"Product '{productId}' was not found.");
+    }
+
+    private async Task<IDbContextTransaction?> BeginTransactionIfRelationalAsync(
+        CancellationToken cancellationToken)
+    {
+        return dbContext.Database.IsRelational()
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+    }
+
+    private async Task LockProductAsync(
+        Guid productId,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM products WHERE id = {productId} FOR UPDATE",
+            cancellationToken);
     }
 
     private static ConflictException CreateInsufficientInventoryException(Guid productId) =>

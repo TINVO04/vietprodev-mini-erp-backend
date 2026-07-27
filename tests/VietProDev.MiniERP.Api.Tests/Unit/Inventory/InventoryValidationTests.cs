@@ -1,3 +1,4 @@
+using System.Globalization;
 using VietProDev.MiniERP.Api.Features.Inventory.Dtos;
 using VietProDev.MiniERP.Api.Features.Inventory.Validators;
 
@@ -40,15 +41,30 @@ public sealed class InventoryValidationTests
         Assert.Contains(result.Errors, error => error.PropertyName == nameof(request.Quantity));
     }
 
-    [Fact]
-    public async Task InventoryMovement_QuantityWithMoreThanThreeDecimalPlaces_IsInvalid()
+    [Theory]
+    [InlineData("1.2345")]
+    [InlineData("1000000000000000")]
+    public async Task InventoryMovement_QuantityOutsideNumeric18Scale3_IsInvalid(
+        string quantityText)
     {
         var validator = new InventoryMovementRequestValidator();
-        var request = CreateRequest(quantity: 1.2345m);
+        var request = CreateRequest(
+            quantity: decimal.Parse(quantityText, CultureInfo.InvariantCulture));
 
         var result = await validator.ValidateAsync(request);
 
         Assert.Contains(result.Errors, error => error.PropertyName == nameof(request.Quantity));
+    }
+
+    [Fact]
+    public async Task InventoryMovement_MaximumNumeric18Scale3Quantity_IsValid()
+    {
+        var validator = new InventoryMovementRequestValidator();
+        var request = CreateRequest(quantity: 999_999_999_999_999.999m);
+
+        var result = await validator.ValidateAsync(request);
+
+        Assert.True(result.IsValid);
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
@@ -96,21 +97,67 @@ public sealed class InventoryPostgreSqlIntegrationTests
     }
 
     [PostgreSqlFact]
-    public async Task ExportAsync_TransactionInsertFails_RollsBackInventoryDecrement()
+    public async Task ImportAsync_ProductDeactivatedWhileWaitingForLock_RejectsMovement()
+    {
+        var productId = await SeedProductAsync();
+
+        try
+        {
+            await using var deactivationDbContext = CreateDbContext();
+            await using var deactivationTransaction =
+                await deactivationDbContext.Database.BeginTransactionAsync();
+            await deactivationDbContext.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT id FROM products WHERE id = {productId} FOR UPDATE");
+
+            await using var movementDbContext = CreateDbContext();
+            var movementService = CreateService(movementDbContext);
+            var movementTask = movementService.ImportAsync(new InventoryMovementRequest(
+                productId,
+                2,
+                "Concurrent deactivation verification"));
+
+            await Task.Delay(100);
+            await deactivationDbContext.Products
+                .Where(product => product.Id == productId)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(product => product.IsActive, false));
+            await deactivationTransaction.CommitAsync();
+
+            await Assert.ThrowsAsync<NotFoundException>(() => movementTask);
+
+            await using var verificationDbContext = CreateDbContext();
+            Assert.Empty(await verificationDbContext.Inventory
+                .Where(inventory => inventory.ProductId == productId)
+                .ToListAsync());
+            Assert.Empty(await verificationDbContext.StockTransactions
+                .Where(transaction => transaction.ProductId == productId)
+                .ToListAsync());
+        }
+        finally
+        {
+            await CleanupProductAsync(productId);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task ExportAsync_InjectedTransactionFailure_RollsBackInventoryDecrement()
     {
         var productId = await SeedProductAsync(initialQuantity: 10);
 
         try
         {
-            await using (var dbContext = CreateDbContext())
+            await using (var dbContext = CreateDbContext(
+                new StockTransactionFailureInterceptor()))
             {
                 var service = CreateService(dbContext);
 
-                await Assert.ThrowsAnyAsync<Exception>(() =>
+                var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                     service.ExportAsync(new InventoryMovementRequest(
                         productId,
                         2,
-                        new string('r', 501))));
+                        "Injected rollback verification")));
+
+                Assert.Equal("Injected stock transaction failure.", exception.Message);
             }
 
             await using var verificationDbContext = CreateDbContext();
@@ -146,17 +193,22 @@ public sealed class InventoryPostgreSqlIntegrationTests
     private static InventoryService CreateService(AppDbContext dbContext) =>
         new(dbContext, NullLogger<InventoryService>.Instance);
 
-    private static AppDbContext CreateDbContext()
+    private static AppDbContext CreateDbContext(
+        SaveChangesInterceptor? interceptor = null)
     {
         var connectionString = Environment.GetEnvironmentVariable(
             ConnectionStringEnvironmentVariable)
             ?? throw new InvalidOperationException(
                 $"Environment variable '{ConnectionStringEnvironmentVariable}' is not configured.");
-        var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseNpgsql(connectionString)
-            .Options;
+        var optionsBuilder = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql(connectionString);
 
-        return new AppDbContext(options);
+        if (interceptor is not null)
+        {
+            optionsBuilder.AddInterceptors(interceptor);
+        }
+
+        return new AppDbContext(optionsBuilder.Options);
     }
 
     private static async Task<Guid> SeedProductAsync(decimal? initialQuantity = null)
@@ -240,6 +292,26 @@ public sealed class InventoryPostgreSqlIntegrationTests
         await dbContext.Units
             .Where(unit => unit.Id == unitId)
             .ExecuteDeleteAsync();
+    }
+
+    private sealed class StockTransactionFailureInterceptor : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context?.ChangeTracker.Entries<StockTransaction>()
+                .Any(entry => entry.State == EntityState.Added) == true)
+            {
+                throw new InvalidOperationException("Injected stock transaction failure.");
+            }
+
+            return base.SavingChangesAsync(
+                eventData,
+                result,
+                cancellationToken);
+        }
     }
 
     private sealed class PostgreSqlFactAttribute : FactAttribute
