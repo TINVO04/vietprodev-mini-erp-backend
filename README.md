@@ -2,9 +2,10 @@
 
 Backend cho hệ thống Mini ERP, viết bằng ASP.NET Core Web API trên .NET 8.
 
-Challenge 00 hiện có:
+Nền tảng hiện có:
 
 - PostgreSQL và Entity Framework Core.
+- Schema Mini ERP, initial migration, SQL khởi tạo và sample data của Challenge 01.
 - Swagger/OpenAPI.
 - `GET /api/health`.
 - GitHub Actions để restore, build và test project.
@@ -89,7 +90,16 @@ Pull Request tạo vào `develop`. Không push trực tiếp vào `main` hoặc 
 
 Workflow tại [`.github/workflows/dotnet-ci.yml`](.github/workflows/dotnet-ci.yml) chạy restore, Release build và automated tests.
 
+## Database artifacts
+
+- Migration ban đầu: [`src/VietProDev.MiniERP.Api/Data/Migrations/20260723042249_InitialDatabaseSchema.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260723042249_InitialDatabaseSchema.cs).
+- Schema SQL: [`database/init.sql`](database/init.sql).
+- Sample data: [`database/sample_data.sql`](database/sample_data.sql).
+- Phân tích database và chính sách vòng đời dữ liệu: [`docs/database_analysis.md`](docs/database_analysis.md).
+- ERD: [`docs/erd.png`](docs/erd.png).
+
 ## Lưu ý
 
 - Không commit password, connection string thật hoặc secret.
-- Database hiện chưa có migration nghiệp vụ; phần schema thuộc Challenge 01.
+- Master data dùng `is_active` để deactivation trong luồng nghiệp vụ; không xóa vật lý mặc định.
+- Các trường actor audit được hoãn đến khi authentication và user context được triển khai.

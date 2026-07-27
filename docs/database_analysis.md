@@ -101,6 +101,14 @@ Các index này hỗ trợ các API CRUD, tìm kiếm, phân trang và báo cáo
 5. Ghi một hoặc nhiều payment cho sales order và dùng `payment_status` để theo dõi chưa trả, trả một phần hoặc đã trả.
 6. Gán role cho user thông qua `user_roles` để chuẩn bị cho chức năng xác thực và phân quyền.
 
+## Chính sách vòng đời dữ liệu và audit
+
+- Dữ liệu danh mục và tài khoản có cột `is_active` được vô hiệu hóa bằng cách chuyển trạng thái sang inactive thay vì xóa vật lý trong luồng nghiệp vụ thông thường. Cách này giữ nguyên tham chiếu và lịch sử của các chứng từ đã phát sinh.
+- Các quy tắc `CASCADE` và `RESTRICT` trong bảng quan hệ là hàng rào toàn vẹn ở mức database. Chúng không thay thế chính sách deactivation của API; thao tác xóa vật lý chỉ dành cho quy trình quản trị dữ liệu được kiểm soát hoặc môi trường phát triển.
+- Các chứng từ mua, bán và thanh toán giữ lịch sử bằng trạng thái nghiệp vụ cùng các mốc thời gian, không áp dụng `is_active` như dữ liệu danh mục.
+- Các trường actor audit như `created_by`, `updated_by`, `deleted_at` và `deleted_by` chưa được thêm ở Challenge 01 vì hệ thống chưa có authentication và request user context đáng tin cậy. Việc thêm các cột này được hoãn đến challenge xác thực/phân quyền để giá trị được lấy từ danh tính đã xác thực, thay vì nhận từ request hoặc lưu dữ liệu giả.
+- `inventory.updated_at_utc` ghi nhận thời điểm tồn kho thay đổi. `updated_by` được hoãn theo cùng nguyên tắc; lịch sử biến động chi tiết tiếp tục được lưu trong `stock_transactions` với lý do và tham chiếu nghiệp vụ.
+
 ## Artifact liên quan
 
 - Schema SQL: [`database/init.sql`](../database/init.sql)
