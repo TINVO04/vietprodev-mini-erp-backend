@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
@@ -95,6 +96,9 @@ public sealed class CategoryService(
         Guid id,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+        await LockCategoryAsync(id, cancellationToken);
+
         var category = await dbContext.Categories
             .SingleOrDefaultAsync(
                 category => category.Id == id && category.IsActive,
@@ -108,17 +112,44 @@ public sealed class CategoryService(
         if (isUsedByProduct)
         {
             logger.LogWarning(
-                "Soft delete was rejected for category {CategoryId} because products reference it.",
+                "Deactivation was rejected for category {CategoryId} because products reference it.",
                 category.Id);
 
             throw new ConflictException(
-                "Category cannot be deleted because products reference it.");
+                "Category cannot be deactivated because products reference it.");
         }
 
         category.IsActive = false;
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        logger.LogInformation("Category {CategoryId} was soft deleted.", category.Id);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        logger.LogInformation("Category {CategoryId} was deactivated.", category.Id);
+    }
+
+    private async Task<IDbContextTransaction?> BeginTransactionIfRelationalAsync(
+        CancellationToken cancellationToken)
+    {
+        return dbContext.Database.IsRelational()
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+    }
+
+    private async Task LockCategoryAsync(
+        Guid categoryId,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM categories WHERE id = {categoryId} FOR UPDATE",
+            cancellationToken);
     }
 
     private async Task EnsureNameIsUniqueAsync(

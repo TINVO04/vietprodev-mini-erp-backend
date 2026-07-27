@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
@@ -95,6 +96,9 @@ public sealed class UnitService(
         Guid id,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+        await LockUnitAsync(id, cancellationToken);
+
         var unit = await dbContext.Units
             .SingleOrDefaultAsync(
                 unit => unit.Id == id && unit.IsActive,
@@ -108,17 +112,44 @@ public sealed class UnitService(
         if (isUsedByProduct)
         {
             logger.LogWarning(
-                "Soft delete was rejected for unit {UnitId} because products reference it.",
+                "Deactivation was rejected for unit {UnitId} because products reference it.",
                 unit.Id);
 
             throw new ConflictException(
-                "Unit cannot be deleted because products reference it.");
+                "Unit cannot be deactivated because products reference it.");
         }
 
         unit.IsActive = false;
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        logger.LogInformation("Unit {UnitId} was soft deleted.", unit.Id);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        logger.LogInformation("Unit {UnitId} was deactivated.", unit.Id);
+    }
+
+    private async Task<IDbContextTransaction?> BeginTransactionIfRelationalAsync(
+        CancellationToken cancellationToken)
+    {
+        return dbContext.Database.IsRelational()
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+    }
+
+    private async Task LockUnitAsync(
+        Guid unitId,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM units WHERE id = {unitId} FOR UPDATE",
+            cancellationToken);
     }
 
     private async Task EnsureNameIsUniqueAsync(

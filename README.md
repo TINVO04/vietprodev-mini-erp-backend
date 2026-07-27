@@ -104,7 +104,7 @@ PUT    /api/categories/{id}
 DELETE /api/categories/{id}
 ```
 
-Category name là bắt buộc và duy nhất. DELETE sử dụng soft delete; Category inactive bị ẩn khỏi list/detail và tên của record inactive không được tái sử dụng. Category đã được bất kỳ Product nào tham chiếu, kể cả Product inactive, không thể bị deactivate để bảo toàn dữ liệu lịch sử.
+Category name là bắt buộc và duy nhất. DELETE thực hiện deactivation (soft delete); Category inactive bị ẩn khỏi list/detail và tên của record inactive không được tái sử dụng. Category đã được bất kỳ Product nào tham chiếu, kể cả Product inactive, không thể bị deactivate để bảo toàn dữ liệu lịch sử.
 
 ## Unit API
 
@@ -116,7 +116,7 @@ PUT    /api/units/{id}
 DELETE /api/units/{id}
 ```
 
-Unit name là bắt buộc và duy nhất; symbol là tùy chọn. DELETE sử dụng soft delete; Unit inactive bị ẩn khỏi list/detail và tên của record inactive không được tái sử dụng. Unit đã được bất kỳ Product nào tham chiếu, kể cả Product inactive, không thể bị deactivate.
+Unit name là bắt buộc và duy nhất; symbol là tùy chọn. DELETE thực hiện deactivation (soft delete); Unit inactive bị ẩn khỏi list/detail và tên của record inactive không được tái sử dụng. Unit đã được bất kỳ Product nào tham chiếu, kể cả Product inactive, không thể bị deactivate.
 
 ## Product API
 
@@ -128,11 +128,13 @@ PUT    /api/products/{id}
 DELETE /api/products/{id}
 ```
 
-Product name và SKU là bắt buộc; cost price và selling price không được âm. SKU là duy nhất và không được tái sử dụng sau khi Product bị soft delete. Category và Unit phải tồn tại và đang active khi tạo hoặc cập nhật Product.
+Product name và SKU là bắt buộc; cost price và selling price phải phù hợp `numeric(18,2)`: không âm, tối đa 2 chữ số thập phân và không vượt `9,999,999,999,999,999.99`. SKU là duy nhất và không được tái sử dụng sau khi Product bị deactivate. Category và Unit phải tồn tại và đang active khi tạo hoặc cập nhật Product.
+
+Product create/update chạy trong transaction và khóa row Category rồi Unit bằng PostgreSQL `FOR UPDATE` trước khi kiểm tra trạng thái active. Category/Unit deactivation khóa cùng row trước khi kiểm tra Product đang tham chiếu, ngăn race condition tạo Product đồng thời với deactivation master data.
 
 Product response bao gồm `CategoryId`, `CategoryName`, `UnitId`, `UnitName` và `UnitSymbol`. Các truy vấn list/detail projection trực tiếp sang response DTO để tải thông tin liên quan trong cùng truy vấn và tránh N+1 query.
 
-DELETE Product đặt `IsActive = false`; Product inactive bị ẩn khỏi list/detail và không thể cập nhật hoặc xóa lại.
+DELETE Product chỉ thực hiện deactivation (soft delete) bằng cách đặt `IsActive = false`, không xóa vật lý. Product inactive bị ẩn khỏi list/detail và không thể cập nhật hoặc deactivate lại. Product vẫn được phép deactivate khi đã có inventory, purchase order item, sales order item hoặc stock transaction vì các bản ghi và khóa ngoại lịch sử được giữ nguyên; các nghiệp vụ mới chỉ sử dụng Product active.
 
 Các API danh sách hiện trả dữ liệu active theo phạm vi CRUD của từng challenge. Search, filter, pagination và pagination metadata được triển khai tập trung ở Challenge 09 để giữ contract nhất quán cho toàn bộ module.
 

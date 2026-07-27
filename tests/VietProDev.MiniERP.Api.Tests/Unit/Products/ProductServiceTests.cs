@@ -112,7 +112,7 @@ public sealed class ProductServiceTests
     }
 
     [Fact]
-    public async Task DeleteAsync_Product_SoftDeletesAndHidesProduct()
+    public async Task DeleteAsync_Product_DeactivatesAndHidesProduct()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var (category, unit) = await SeedReferencesAsync(dbContext);
@@ -130,7 +130,33 @@ public sealed class ProductServiceTests
     }
 
     [Fact]
-    public async Task CreateAsync_SkuOwnedBySoftDeletedProduct_ThrowsConflictException()
+    public async Task DeleteAsync_ProductWithInventory_DeactivatesProductAndPreservesInventory()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var (category, unit) = await SeedReferencesAsync(dbContext);
+        var service = CreateService(dbContext);
+        var product = await service.CreateAsync(CreateRequest(category.Id, unit.Id));
+        var inventory = new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Quantity = 25,
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        };
+        dbContext.Inventory.Add(inventory);
+        await dbContext.SaveChangesAsync();
+
+        await service.DeleteAsync(product.Id);
+
+        Assert.False((await dbContext.Products.SingleAsync(item => item.Id == product.Id)).IsActive);
+        var persistedInventory = await dbContext.Inventory
+            .SingleAsync(item => item.ProductId == product.Id);
+        Assert.Equal(inventory.Id, persistedInventory.Id);
+        Assert.Equal(25, persistedInventory.Quantity);
+    }
+
+    [Fact]
+    public async Task CreateAsync_SkuOwnedByDeactivatedProduct_ThrowsConflictException()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var (category, unit) = await SeedReferencesAsync(dbContext);
@@ -145,7 +171,7 @@ public sealed class ProductServiceTests
     }
 
     [Fact]
-    public async Task UpdateAsync_SoftDeletedProduct_ThrowsNotFoundException()
+    public async Task UpdateAsync_DeactivatedProduct_ThrowsNotFoundException()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var (category, unit) = await SeedReferencesAsync(dbContext);

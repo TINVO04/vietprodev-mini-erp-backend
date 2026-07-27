@@ -104,7 +104,7 @@ public sealed class CategoryServiceTests
     }
 
     [Fact]
-    public async Task DeleteAsync_UnreferencedCategory_SoftDeletesAndHidesCategory()
+    public async Task DeleteAsync_UnreferencedCategory_DeactivatesAndHidesCategory()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);
@@ -124,7 +124,7 @@ public sealed class CategoryServiceTests
     }
 
     [Fact]
-    public async Task CreateAsync_NameOwnedBySoftDeletedCategory_ThrowsConflictException()
+    public async Task CreateAsync_NameOwnedByDeactivatedCategory_ThrowsConflictException()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);
@@ -139,7 +139,7 @@ public sealed class CategoryServiceTests
     }
 
     [Fact]
-    public async Task UpdateAsync_SoftDeletedCategory_ThrowsNotFoundException()
+    public async Task UpdateAsync_DeactivatedCategory_ThrowsNotFoundException()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);

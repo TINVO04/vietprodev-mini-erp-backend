@@ -102,7 +102,7 @@ public sealed class UnitServiceTests
     }
 
     [Fact]
-    public async Task DeleteAsync_UnreferencedUnit_SoftDeletesAndHidesUnit()
+    public async Task DeleteAsync_UnreferencedUnit_DeactivatesAndHidesUnit()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);
@@ -117,7 +117,7 @@ public sealed class UnitServiceTests
     }
 
     [Fact]
-    public async Task CreateAsync_NameOwnedBySoftDeletedUnit_ThrowsConflictException()
+    public async Task CreateAsync_NameOwnedByDeactivatedUnit_ThrowsConflictException()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);
@@ -131,7 +131,7 @@ public sealed class UnitServiceTests
     }
 
     [Fact]
-    public async Task UpdateAsync_SoftDeletedUnit_ThrowsNotFoundException()
+    public async Task UpdateAsync_DeactivatedUnit_ThrowsNotFoundException()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);

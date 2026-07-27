@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
@@ -15,6 +16,8 @@ public sealed class ProductService(
         CreateProductRequest request,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+
         var sku = request.Sku.Trim();
         await EnsureSkuIsUniqueAsync(sku, null, cancellationToken);
 
@@ -38,6 +41,11 @@ public sealed class ProductService(
 
         dbContext.Products.Add(product);
         await SaveChangesHandlingSkuConflictAsync(cancellationToken);
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         logger.LogInformation("Product {ProductId} was created.", product.Id);
 
@@ -102,6 +110,8 @@ public sealed class ProductService(
         UpdateProductRequest request,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+
         var product = await dbContext.Products
             .SingleOrDefaultAsync(
                 product => product.Id == id && product.IsActive,
@@ -125,6 +135,11 @@ public sealed class ProductService(
 
         await SaveChangesHandlingSkuConflictAsync(cancellationToken);
 
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         logger.LogInformation("Product {ProductId} was updated.", product.Id);
 
         return MapToResponse(product, category, unit);
@@ -145,7 +160,7 @@ public sealed class ProductService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        logger.LogInformation("Product {ProductId} was soft deleted.", product.Id);
+        logger.LogInformation("Product {ProductId} was deactivated.", product.Id);
     }
 
     private async Task EnsureSkuIsUniqueAsync(
@@ -171,6 +186,8 @@ public sealed class ProductService(
         Guid categoryId,
         CancellationToken cancellationToken)
     {
+        await LockCategoryAsync(categoryId, cancellationToken);
+
         return await dbContext.Categories
             .AsNoTracking()
             .SingleOrDefaultAsync(
@@ -183,12 +200,50 @@ public sealed class ProductService(
         Guid unitId,
         CancellationToken cancellationToken)
     {
+        await LockUnitAsync(unitId, cancellationToken);
+
         return await dbContext.Units
             .AsNoTracking()
             .SingleOrDefaultAsync(
                 unit => unit.Id == unitId && unit.IsActive,
                 cancellationToken)
             ?? throw new NotFoundException($"Unit '{unitId}' was not found.");
+    }
+
+    private async Task<IDbContextTransaction?> BeginTransactionIfRelationalAsync(
+        CancellationToken cancellationToken)
+    {
+        return dbContext.Database.IsRelational()
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+    }
+
+    private async Task LockCategoryAsync(
+        Guid categoryId,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM categories WHERE id = {categoryId} FOR UPDATE",
+            cancellationToken);
+    }
+
+    private async Task LockUnitAsync(
+        Guid unitId,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM units WHERE id = {unitId} FOR UPDATE",
+            cancellationToken);
     }
 
     private async Task SaveChangesHandlingSkuConflictAsync(
