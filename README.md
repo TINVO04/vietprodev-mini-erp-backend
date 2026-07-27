@@ -7,7 +7,7 @@ Challenge 00 hiện có:
 - PostgreSQL và Entity Framework Core.
 - Swagger/OpenAPI.
 - `GET /api/health`.
-- GitHub Actions để restore và build project.
+- GitHub Actions để restore, build và test project.
 
 ## Công nghệ
 
@@ -31,11 +31,12 @@ Lưu connection string bằng User Secrets, không ghi password vào `appsetting
 dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;Port=5432;Database=vietprodev_mini_erp;Username=postgres;Password=YOUR_POSTGRES_PASSWORD" --project src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
 ```
 
-Restore và build:
+Restore, build và test:
 
 ```powershell
 dotnet restore VietProDev.MiniERP.sln
 dotnet build VietProDev.MiniERP.sln --configuration Release --no-restore
+dotnet test VietProDev.MiniERP.sln --configuration Release --no-build
 ```
 
 Chạy API:
@@ -86,7 +87,7 @@ feat/challenge_XX_short_description
 
 Pull Request tạo vào `develop`. Không push trực tiếp vào `main` hoặc `develop`.
 
-Workflow tại [`.github/workflows/dotnet-ci.yml`](.github/workflows/dotnet-ci.yml) chạy restore và Release build. Bước test sẽ được thêm khi project có test project.
+Workflow tại [`.github/workflows/dotnet-ci.yml`](.github/workflows/dotnet-ci.yml) chạy restore, Release build và automated tests.
 
 ## Lưu ý
 

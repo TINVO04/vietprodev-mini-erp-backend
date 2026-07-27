@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    name: Restore and build
+    name: Restore, build and test
     runs-on: ubuntu-latest
 
     steps:
@@ -27,10 +27,15 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
+          cache-dependency-path: |
+            src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
+            tests/VietProDev.MiniERP.Api.Tests/VietProDev.MiniERP.Api.Tests.csproj
 
       - name: Restore dependencies
         run: dotnet restore VietProDev.MiniERP.sln
 
       - name: Build solution
         run: dotnet build VietProDev.MiniERP.sln --configuration Release --no-restore
+
+      - name: Test solution
+        run: dotnet test VietProDev.MiniERP.sln --configuration Release --no-build
