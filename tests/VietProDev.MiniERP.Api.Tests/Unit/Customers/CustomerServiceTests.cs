@@ -19,7 +19,7 @@ public sealed class CustomerServiceTests
         var result = await service.CreateAsync(
             new CreateCustomerRequest(
                 "  Customer One  ",
-                "  customer@example.com  ",
+                "  Customer@Example.COM  ",
                 "  0901000001  ",
                 "  Ho Chi Minh City  "));
 
@@ -29,6 +29,28 @@ public sealed class CustomerServiceTests
         Assert.Equal("Ho Chi Minh City", result.Address);
         Assert.True(result.IsActive);
         Assert.Equal(1, await dbContext.Customers.CountAsync());
+    }
+
+    [Fact]
+    public async Task UpdateAsync_MixedCaseEmail_NormalizesEmailToLowercase()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+        var customer = await service.CreateAsync(
+            new CreateCustomerRequest("Customer One", null, "0901000009", null));
+
+        var result = await service.UpdateAsync(
+            customer.Id,
+            new UpdateCustomerRequest(
+                "Customer One",
+                "  Updated.Customer@Example.COM  ",
+                customer.Phone,
+                null));
+
+        Assert.Equal("updated.customer@example.com", result.Email);
+        Assert.Equal(
+            "updated.customer@example.com",
+            (await dbContext.Customers.SingleAsync(item => item.Id == customer.Id)).Email);
     }
 
     [Fact]
@@ -102,7 +124,7 @@ public sealed class CustomerServiceTests
     }
 
     [Fact]
-    public async Task DeleteAsync_UnreferencedCustomer_SoftDeletesAndHidesCustomer()
+    public async Task DeleteAsync_UnreferencedCustomer_DeactivatesAndHidesCustomer()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);
@@ -120,7 +142,7 @@ public sealed class CustomerServiceTests
     }
 
     [Fact]
-    public async Task CreateAsync_PhoneOwnedBySoftDeletedCustomer_ThrowsConflictException()
+    public async Task CreateAsync_PhoneOwnedByDeactivatedCustomer_ThrowsConflictException()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);
@@ -136,7 +158,7 @@ public sealed class CustomerServiceTests
     }
 
     [Fact]
-    public async Task UpdateAsync_SoftDeletedCustomer_ThrowsNotFoundException()
+    public async Task UpdateAsync_DeactivatedCustomer_ThrowsNotFoundException()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);

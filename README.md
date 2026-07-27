@@ -9,8 +9,8 @@ Nền tảng hiện có:
 - Swagger/OpenAPI.
 - Unified API response và global exception handling.
 - Structured logging cho các nghiệp vụ Customer và Supplier quan trọng.
-- Customer CRUD API với soft delete.
-- Supplier CRUD API với soft delete.
+- Customer CRUD API với deactivation (soft delete).
+- Supplier CRUD API với deactivation (soft delete).
 - FluentValidation cho request DTO.
 - Automated tests bằng xUnit.
 - `GET /api/health`.
@@ -71,9 +71,9 @@ PUT    /api/customers/{id}
 DELETE /api/customers/{id}
 ```
 
-Customer name là bắt buộc, email phải hợp lệ nếu có và phone không được trùng với Customer khác. Customer đã phát sinh sales order không thể bị xóa.
+Customer name là bắt buộc, email phải hợp lệ nếu có và phone không được trùng với Customer khác. Email được trim và chuẩn hóa về chữ thường khi tạo/cập nhật. Customer đã phát sinh sales order không thể bị deactivate.
 
-DELETE sử dụng soft delete bằng cách đặt `IsActive = false`. Customer inactive không xuất hiện trong API list/detail, không thể cập nhật hoặc xóa lại. Phone của Customer inactive vẫn được giữ và không thể tái sử dụng nhằm bảo toàn định danh và dữ liệu lịch sử.
+DELETE thực hiện deactivation (soft delete) bằng cách đặt `IsActive = false`, không xóa vật lý. Customer inactive không xuất hiện trong API list/detail, không thể cập nhật hoặc deactivate lại. Phone của Customer inactive vẫn được giữ và không thể tái sử dụng nhằm bảo toàn định danh và dữ liệu lịch sử.
 
 ## Supplier API
 
@@ -85,9 +85,9 @@ PUT    /api/suppliers/{id}
 DELETE /api/suppliers/{id}
 ```
 
-Supplier name là bắt buộc, email phải hợp lệ nếu có và phone không được trùng với Supplier khác. Supplier đã phát sinh purchase order không thể bị xóa.
+Supplier name là bắt buộc, email phải hợp lệ nếu có và phone không được trùng với Supplier khác. Email được trim và chuẩn hóa về chữ thường khi tạo/cập nhật. Supplier đã phát sinh purchase order không thể bị deactivate.
 
-DELETE sử dụng soft delete bằng cách đặt `IsActive = false`. Supplier inactive không xuất hiện trong API list/detail, không thể cập nhật hoặc xóa lại. Phone của Supplier inactive vẫn được giữ và không thể tái sử dụng nhằm bảo toàn định danh và dữ liệu lịch sử.
+DELETE thực hiện deactivation (soft delete) bằng cách đặt `IsActive = false`, không xóa vật lý. Supplier inactive không xuất hiện trong API list/detail, không thể cập nhật hoặc deactivate lại. Phone của Supplier inactive vẫn được giữ và không thể tái sử dụng nhằm bảo toàn định danh và dữ liệu lịch sử.
 
 Customer và Supplier được phép sử dụng cùng một phone vì uniqueness được áp dụng riêng trong từng nhóm dữ liệu.
 
@@ -99,7 +99,7 @@ Chạy toàn bộ test:
 dotnet test VietProDev.MiniERP.sln --configuration Release
 ```
 
-Test project bao phủ validation, phone uniqueness, not-found, success cases, soft delete và quy tắc không xóa Customer/Supplier đã được order tham chiếu.
+Test project bao phủ validation, email normalization, phone uniqueness, not-found, success cases, deactivation và quy tắc không deactivate Customer/Supplier đã được order tham chiếu.
 
 ## Health API
 

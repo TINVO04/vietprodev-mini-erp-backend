@@ -21,7 +21,7 @@ public sealed class SupplierServiceTests
         var result = await service.CreateAsync(
             new CreateSupplierRequest(
                 "  Supplier One  ",
-                "  supplier@example.com  ",
+                "  Supplier@Example.COM  ",
                 "  0911000001  ",
                 "  Ha Noi  "));
 
@@ -31,6 +31,28 @@ public sealed class SupplierServiceTests
         Assert.Equal("Ha Noi", result.Address);
         Assert.True(result.IsActive);
         Assert.Equal(1, await dbContext.Suppliers.CountAsync());
+    }
+
+    [Fact]
+    public async Task UpdateAsync_MixedCaseEmail_NormalizesEmailToLowercase()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+        var supplier = await service.CreateAsync(
+            new CreateSupplierRequest("Supplier One", null, "0911000009", null));
+
+        var result = await service.UpdateAsync(
+            supplier.Id,
+            new UpdateSupplierRequest(
+                "Supplier One",
+                "  Updated.Supplier@Example.COM  ",
+                supplier.Phone,
+                null));
+
+        Assert.Equal("updated.supplier@example.com", result.Email);
+        Assert.Equal(
+            "updated.supplier@example.com",
+            (await dbContext.Suppliers.SingleAsync(item => item.Id == supplier.Id)).Email);
     }
 
     [Fact]
@@ -122,7 +144,7 @@ public sealed class SupplierServiceTests
     }
 
     [Fact]
-    public async Task DeleteAsync_UnreferencedSupplier_SoftDeletesAndHidesSupplier()
+    public async Task DeleteAsync_UnreferencedSupplier_DeactivatesAndHidesSupplier()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);
@@ -140,7 +162,7 @@ public sealed class SupplierServiceTests
     }
 
     [Fact]
-    public async Task CreateAsync_PhoneOwnedBySoftDeletedSupplier_ThrowsConflictException()
+    public async Task CreateAsync_PhoneOwnedByDeactivatedSupplier_ThrowsConflictException()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);
@@ -156,7 +178,7 @@ public sealed class SupplierServiceTests
     }
 
     [Fact]
-    public async Task UpdateAsync_SoftDeletedSupplier_ThrowsNotFoundException()
+    public async Task UpdateAsync_DeactivatedSupplier_ThrowsNotFoundException()
     {
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);

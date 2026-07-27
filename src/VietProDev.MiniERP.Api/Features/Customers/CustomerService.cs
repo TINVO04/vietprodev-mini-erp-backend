@@ -23,7 +23,7 @@ public sealed class CustomerService(
         {
             Id = Guid.NewGuid(),
             Name = request.Name.Trim(),
-            Email = NormalizeOptional(request.Email),
+            Email = NormalizeEmail(request.Email),
             Phone = phone,
             Address = NormalizeOptional(request.Address),
             IsActive = true,
@@ -95,7 +95,7 @@ public sealed class CustomerService(
         await EnsurePhoneIsUniqueAsync(phone, id, cancellationToken);
 
         customer.Name = request.Name.Trim();
-        customer.Email = NormalizeOptional(request.Email);
+        customer.Email = NormalizeEmail(request.Email);
         customer.Phone = phone;
         customer.Address = NormalizeOptional(request.Address);
         customer.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -124,10 +124,10 @@ public sealed class CustomerService(
         if (hasSalesOrders)
         {
             logger.LogWarning(
-                "Soft delete was rejected for customer {CustomerId} because sales orders reference it.",
+                "Deactivation was rejected for customer {CustomerId} because sales orders reference it.",
                 customer.Id);
 
-            throw new ConflictException("Customer cannot be deleted because sales orders reference it.");
+            throw new ConflictException("Customer cannot be deactivated because sales orders reference it.");
         }
 
         customer.IsActive = false;
@@ -135,7 +135,7 @@ public sealed class CustomerService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        logger.LogInformation("Customer {CustomerId} was soft deleted.", customer.Id);
+        logger.LogInformation("Customer {CustomerId} was deactivated.", customer.Id);
     }
 
     private async Task EnsurePhoneIsUniqueAsync(
@@ -204,6 +204,9 @@ public sealed class CustomerService(
             customer.IsActive,
             customer.CreatedAtUtc,
             customer.UpdatedAtUtc);
+
+    private static string? NormalizeEmail(string? value) =>
+        NormalizeOptional(value)?.ToLowerInvariant();
 
     private static string? NormalizeOptional(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
