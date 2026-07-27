@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using VietProDev.MiniERP.Api.Contracts;
+using VietProDev.MiniERP.Api.Common.Responses;
 
 namespace VietProDev.MiniERP.Api.Tests;
 
