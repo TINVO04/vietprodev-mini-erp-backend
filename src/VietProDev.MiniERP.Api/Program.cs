@@ -1,10 +1,13 @@
 using FluentValidation;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using VietProDev.MiniERP.Api.Common.Middleware;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Common.Validation;
 using VietProDev.MiniERP.Api.Data;
+using VietProDev.MiniERP.Api.Data.Entities;
+using VietProDev.MiniERP.Api.Features.Auth;
 using VietProDev.MiniERP.Api.Features.Categories;
 using VietProDev.MiniERP.Api.Features.Customers;
 using VietProDev.MiniERP.Api.Features.Inventory;
@@ -20,6 +23,8 @@ var databaseConnectionString = builder.Configuration.GetConnectionString("Defaul
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(databaseConnectionString));
+builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<ICustomerService, CustomerService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
