@@ -5,6 +5,8 @@ namespace VietProDev.MiniERP.Api.Features.Products.Validators;
 
 public sealed class UpdateProductRequestValidator : AbstractValidator<UpdateProductRequest>
 {
+    private const decimal MaximumPrice = 9_999_999_999_999_999.99m;
+
     public UpdateProductRequestValidator()
     {
         RuleFor(request => request.Name)
@@ -25,11 +27,19 @@ public sealed class UpdateProductRequestValidator : AbstractValidator<UpdateProd
 
         RuleFor(request => request.CostPrice)
             .GreaterThanOrEqualTo(0)
-            .WithMessage("Product cost price must not be negative.");
+            .WithMessage("Product cost price must not be negative.")
+            .PrecisionScale(18, 2, false)
+            .WithMessage("Product cost price must have at most 16 integer digits and 2 decimal places.")
+            .LessThanOrEqualTo(MaximumPrice)
+            .WithMessage($"Product cost price must not exceed {MaximumPrice}.");
 
         RuleFor(request => request.SellingPrice)
             .GreaterThanOrEqualTo(0)
-            .WithMessage("Product selling price must not be negative.");
+            .WithMessage("Product selling price must not be negative.")
+            .PrecisionScale(18, 2, false)
+            .WithMessage("Product selling price must have at most 16 integer digits and 2 decimal places.")
+            .LessThanOrEqualTo(MaximumPrice)
+            .WithMessage($"Product selling price must not exceed {MaximumPrice}.");
 
         RuleFor(request => request.CategoryId)
             .NotEmpty()

@@ -29,6 +29,62 @@ public sealed class ProductValidationTests
         Assert.Contains(result.Errors, error => error.PropertyName == nameof(request.SellingPrice));
     }
 
+    [Theory]
+    [InlineData("1000.001", "1200")]
+    [InlineData("1000", "1200.001")]
+    [InlineData("10000000000000000", "1200")]
+    [InlineData("1000", "10000000000000000")]
+    public async Task CreateProduct_PricesOutsideNumeric18Scale2_AreInvalid(
+        string costPrice,
+        string sellingPrice)
+    {
+        var validator = new CreateProductRequestValidator();
+        var request = CreateRequest(
+            costPrice: decimal.Parse(costPrice, System.Globalization.CultureInfo.InvariantCulture),
+            sellingPrice: decimal.Parse(sellingPrice, System.Globalization.CultureInfo.InvariantCulture));
+
+        var result = await validator.ValidateAsync(request);
+
+        Assert.False(result.IsValid);
+    }
+
+    [Theory]
+    [InlineData("1000.001", "1200")]
+    [InlineData("1000", "1200.001")]
+    [InlineData("10000000000000000", "1200")]
+    [InlineData("1000", "10000000000000000")]
+    public async Task UpdateProduct_PricesOutsideNumeric18Scale2_AreInvalid(
+        string costPrice,
+        string sellingPrice)
+    {
+        var validator = new UpdateProductRequestValidator();
+        var request = new UpdateProductRequest(
+            "Laptop",
+            "LAPTOP-001",
+            "Product description",
+            decimal.Parse(costPrice, System.Globalization.CultureInfo.InvariantCulture),
+            decimal.Parse(sellingPrice, System.Globalization.CultureInfo.InvariantCulture),
+            Guid.NewGuid(),
+            Guid.NewGuid());
+
+        var result = await validator.ValidateAsync(request);
+
+        Assert.False(result.IsValid);
+    }
+
+    [Fact]
+    public async Task CreateProduct_MaximumNumeric18Scale2Prices_IsValid()
+    {
+        var validator = new CreateProductRequestValidator();
+        var request = CreateRequest(
+            costPrice: 9_999_999_999_999_999.99m,
+            sellingPrice: 9_999_999_999_999_999.99m);
+
+        var result = await validator.ValidateAsync(request);
+
+        Assert.True(result.IsValid);
+    }
+
     [Fact]
     public async Task CreateProduct_EmptyCategoryAndUnit_AreInvalid()
     {
