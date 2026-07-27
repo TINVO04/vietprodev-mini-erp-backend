@@ -8,9 +8,12 @@ Nền tảng hiện có:
 - Schema Mini ERP, initial migration, SQL khởi tạo và sample data của Challenge 01.
 - Swagger/OpenAPI.
 - Unified API response và global exception handling.
-- Structured logging cho các nghiệp vụ Customer và Supplier quan trọng.
+- Structured logging cho các nghiệp vụ Customer, Supplier, Category, Unit và Product quan trọng.
 - Customer CRUD API với deactivation (soft delete).
 - Supplier CRUD API với deactivation (soft delete).
+- Category CRUD API với deactivation (soft delete).
+- Unit CRUD API với deactivation (soft delete).
+- Product CRUD API với deactivation (soft delete) và thông tin Category/Unit trong response.
 - FluentValidation cho request DTO.
 - Automated tests bằng xUnit.
 - `GET /api/health`.
@@ -91,6 +94,50 @@ DELETE thực hiện deactivation (soft delete) bằng cách đặt `IsActive = 
 
 Customer và Supplier được phép sử dụng cùng một phone vì uniqueness được áp dụng riêng trong từng nhóm dữ liệu.
 
+## Category API
+
+```text
+POST   /api/categories
+GET    /api/categories
+GET    /api/categories/{id}
+PUT    /api/categories/{id}
+DELETE /api/categories/{id}
+```
+
+Category name là bắt buộc và duy nhất. DELETE thực hiện deactivation (soft delete); Category inactive bị ẩn khỏi list/detail và tên của record inactive không được tái sử dụng. Category đã được bất kỳ Product nào tham chiếu, kể cả Product inactive, không thể bị deactivate để bảo toàn dữ liệu lịch sử.
+
+## Unit API
+
+```text
+POST   /api/units
+GET    /api/units
+GET    /api/units/{id}
+PUT    /api/units/{id}
+DELETE /api/units/{id}
+```
+
+Unit name là bắt buộc và duy nhất; symbol là tùy chọn. DELETE thực hiện deactivation (soft delete); Unit inactive bị ẩn khỏi list/detail và tên của record inactive không được tái sử dụng. Unit đã được bất kỳ Product nào tham chiếu, kể cả Product inactive, không thể bị deactivate.
+
+## Product API
+
+```text
+POST   /api/products
+GET    /api/products
+GET    /api/products/{id}
+PUT    /api/products/{id}
+DELETE /api/products/{id}
+```
+
+Product name và SKU là bắt buộc; cost price và selling price phải phù hợp `numeric(18,2)`: không âm, tối đa 2 chữ số thập phân và không vượt `9,999,999,999,999,999.99`. SKU là duy nhất và không được tái sử dụng sau khi Product bị deactivate. Category và Unit phải tồn tại và đang active khi tạo hoặc cập nhật Product.
+
+Product create/update chạy trong transaction và khóa row Category rồi Unit bằng PostgreSQL `FOR UPDATE` trước khi kiểm tra trạng thái active. Category/Unit deactivation khóa cùng row trước khi kiểm tra Product đang tham chiếu, ngăn race condition tạo Product đồng thời với deactivation master data.
+
+Product response bao gồm `CategoryId`, `CategoryName`, `UnitId`, `UnitName` và `UnitSymbol`. Các truy vấn list/detail projection trực tiếp sang response DTO để tải thông tin liên quan trong cùng truy vấn và tránh N+1 query.
+
+DELETE Product chỉ thực hiện deactivation (soft delete) bằng cách đặt `IsActive = false`, không xóa vật lý. Product inactive bị ẩn khỏi list/detail và không thể cập nhật hoặc deactivate lại. Product vẫn được phép deactivate khi đã có inventory, purchase order item, sales order item hoặc stock transaction vì các bản ghi và khóa ngoại lịch sử được giữ nguyên; các nghiệp vụ mới chỉ sử dụng Product active.
+
+Các API danh sách hiện trả dữ liệu active theo phạm vi CRUD của từng challenge. Search, filter, pagination và pagination metadata được triển khai tập trung ở Challenge 09 để giữ contract nhất quán cho toàn bộ module.
+
 ## Automated tests
 
 Chạy toàn bộ test:
@@ -99,7 +146,7 @@ Chạy toàn bộ test:
 dotnet test VietProDev.MiniERP.sln --configuration Release
 ```
 
-Test project bao phủ validation, email normalization, phone uniqueness, not-found, success cases, deactivation và quy tắc không deactivate Customer/Supplier đã được order tham chiếu.
+Test project bao phủ validation, email normalization, uniqueness, not-found, success cases, deactivation, active Category/Unit reference và các quy tắc không deactivate dữ liệu đang được tham chiếu.
 
 ## Health API
 
