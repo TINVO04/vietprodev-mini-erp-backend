@@ -7,8 +7,14 @@ Nền tảng hiện có:
 - PostgreSQL và Entity Framework Core.
 - Schema Mini ERP, initial migration, SQL khởi tạo và sample data của Challenge 01.
 - Swagger/OpenAPI.
+- Unified API response và global exception handling.
+- Structured logging cho các nghiệp vụ Customer và Supplier quan trọng.
+- Customer CRUD API với deactivation (soft delete).
+- Supplier CRUD API với deactivation (soft delete).
+- FluentValidation cho request DTO.
+- Automated tests bằng xUnit.
 - `GET /api/health`.
-- GitHub Actions để restore, build và test project.
+- GitHub Actions để restore, build và test solution.
 
 ## Công nghệ
 
@@ -55,6 +61,46 @@ Sau khi chạy project:
 - Swagger UI: `http://localhost:5087/swagger/index.html`
 - OpenAPI JSON: `http://localhost:5087/swagger/v1/swagger.json`
 
+## Customer API
+
+```text
+POST   /api/customers
+GET    /api/customers
+GET    /api/customers/{id}
+PUT    /api/customers/{id}
+DELETE /api/customers/{id}
+```
+
+Customer name là bắt buộc, email phải hợp lệ nếu có và phone không được trùng với Customer khác. Email được trim và chuẩn hóa về chữ thường khi tạo/cập nhật. Customer đã phát sinh sales order không thể bị deactivate.
+
+DELETE thực hiện deactivation (soft delete) bằng cách đặt `IsActive = false`, không xóa vật lý. Customer inactive không xuất hiện trong API list/detail, không thể cập nhật hoặc deactivate lại. Phone của Customer inactive vẫn được giữ và không thể tái sử dụng nhằm bảo toàn định danh và dữ liệu lịch sử.
+
+## Supplier API
+
+```text
+POST   /api/suppliers
+GET    /api/suppliers
+GET    /api/suppliers/{id}
+PUT    /api/suppliers/{id}
+DELETE /api/suppliers/{id}
+```
+
+Supplier name là bắt buộc, email phải hợp lệ nếu có và phone không được trùng với Supplier khác. Email được trim và chuẩn hóa về chữ thường khi tạo/cập nhật. Supplier đã phát sinh purchase order không thể bị deactivate.
+
+DELETE thực hiện deactivation (soft delete) bằng cách đặt `IsActive = false`, không xóa vật lý. Supplier inactive không xuất hiện trong API list/detail, không thể cập nhật hoặc deactivate lại. Phone của Supplier inactive vẫn được giữ và không thể tái sử dụng nhằm bảo toàn định danh và dữ liệu lịch sử.
+
+Customer và Supplier được phép sử dụng cùng một phone vì uniqueness được áp dụng riêng trong từng nhóm dữ liệu.
+
+## Automated tests
+
+Chạy toàn bộ test:
+
+```powershell
+dotnet test VietProDev.MiniERP.sln --configuration Release
+```
+
+Test project bao phủ validation, email normalization, phone uniqueness, not-found, success cases, deactivation và quy tắc không deactivate Customer/Supplier đã được order tham chiếu.
+
 ## Health API
 
 ```http
@@ -86,9 +132,9 @@ Mỗi challenge làm trên branch riêng:
 feat/challenge_XX_short_description
 ```
 
-Pull Request tạo vào `develop`. Không push trực tiếp vào `main` hoặc `develop`.
+Pull Request tạo vào `develop`. Khi dùng stacked branch, PR tạm thời trỏ vào feature branch nền cho đến khi PR trước được merge. Không push trực tiếp vào `main` hoặc `develop`.
 
-Workflow tại [`.github/workflows/dotnet-ci.yml`](.github/workflows/dotnet-ci.yml) chạy restore, Release build và automated tests.
+Workflow tại [`.github/workflows/dotnet-ci.yml`](.github/workflows/dotnet-ci.yml) chạy restore, Release build và automated tests cho Pull Request.
 
 ## Database artifacts
 
@@ -101,5 +147,6 @@ Workflow tại [`.github/workflows/dotnet-ci.yml`](.github/workflows/dotnet-ci.y
 ## Lưu ý
 
 - Không commit password, connection string thật hoặc secret.
+- Database schema được quản lý bằng EF Core migrations trong project API.
 - Master data dùng `is_active` để deactivation trong luồng nghiệp vụ; không xóa vật lý mặc định.
 - Các trường actor audit được hoãn đến khi authentication và user context được triển khai.

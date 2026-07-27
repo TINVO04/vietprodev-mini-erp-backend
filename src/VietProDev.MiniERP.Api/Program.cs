@@ -1,5 +1,12 @@
+using FluentValidation;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using VietProDev.MiniERP.Api.Common.Middleware;
+using VietProDev.MiniERP.Api.Common.Responses;
+using VietProDev.MiniERP.Api.Common.Validation;
 using VietProDev.MiniERP.Api.Data;
+using VietProDev.MiniERP.Api.Features.Customers;
+using VietProDev.MiniERP.Api.Features.Suppliers;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -9,11 +16,39 @@ var databaseConnectionString = builder.Configuration.GetConnectionString("Defaul
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(databaseConnectionString));
+builder.Services.AddScoped<ICustomerService, CustomerService>();
+builder.Services.AddScoped<ISupplierService, SupplierService>();
 
-builder.Services.AddControllers();
+builder.Services.AddScoped<ValidationActionFilter>();
+builder.Services
+    .AddControllers(options => options.Filters.Add<ValidationActionFilter>())
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var errors = context.ModelState
+                .Where(entry => entry.Value?.Errors.Count > 0)
+                .ToDictionary(
+                    entry => entry.Key,
+                    entry => entry.Value!.Errors
+                        .Select(error => string.IsNullOrWhiteSpace(error.ErrorMessage)
+                            ? "The submitted value is invalid."
+                            : error.ErrorMessage)
+                        .Distinct()
+                        .ToArray());
+
+            var response = ApiResponse.FailureResult(
+                "One or more validation errors occurred.",
+                errors);
+
+            return new BadRequestObjectResult(response);
+        };
+    });
 builder.Services.AddAuthorization();
+builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddSwaggerGen(options =>
+    options.SupportNonNullableReferenceTypes());
 
 var app = builder.Build();
 
@@ -23,8 +58,11 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+app.UseMiddleware<GlobalExceptionMiddleware>();
 app.UseAuthorization();
 
 app.MapControllers();
 
 app.Run();
+
+public partial class Program;
