@@ -245,6 +245,56 @@ public sealed class PurchaseOrderService(
         }
     }
 
+    public async Task<PurchaseOrderResponse> CancelAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+
+        try
+        {
+            await LockPurchaseOrderAsync(id, cancellationToken);
+            var order = await dbContext.PurchaseOrders
+                .Include(purchaseOrder => purchaseOrder.Supplier)
+                .Include(purchaseOrder => purchaseOrder.Items)
+                    .ThenInclude(item => item.Product)
+                .SingleOrDefaultAsync(purchaseOrder => purchaseOrder.Id == id, cancellationToken)
+                ?? throw new NotFoundException($"Purchase order '{id}' was not found.");
+
+            EnsureOrderCanBeCancelled(order);
+
+            var now = DateTimeOffset.UtcNow;
+            order.Status = PurchaseOrderStatus.Cancelled;
+            order.CancelledAtUtc = now;
+            order.UpdatedAtUtc = now;
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            logger.LogInformation(
+                "Purchase order {PurchaseOrderId} with number {OrderNumber} was cancelled.",
+                order.Id,
+                order.OrderNumber);
+
+            return MapToResponse(
+                order,
+                order.Supplier,
+                order.Items.ToDictionary(item => item.ProductId, item => item.Product));
+        }
+        catch
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+
+            throw;
+        }
+    }
+
     private async Task<Supplier> GetActiveSupplierAsync(
         Guid supplierId,
         CancellationToken cancellationToken)
@@ -353,6 +403,15 @@ public sealed class PurchaseOrderService(
         {
             throw new ConflictException(
                 $"Purchase order '{order.Id}' cannot be confirmed from status '{order.Status}'.");
+        }
+    }
+
+    private static void EnsureOrderCanBeCancelled(PurchaseOrder order)
+    {
+        if (order.Status != PurchaseOrderStatus.Draft)
+        {
+            throw new ConflictException(
+                $"Purchase order '{order.Id}' cannot be cancelled from status '{order.Status}'.");
         }
     }
 
