@@ -78,5 +78,15 @@ public sealed class AuthServiceTests
         new(
             dbContext,
             passwordHasher,
+            new UnexpectedTokenService(),
             NullLogger<AuthService>.Instance);
+
+    private sealed class UnexpectedTokenService : ITokenService
+    {
+        public AuthTokenResponse CreateAccessToken(
+            User user,
+            IReadOnlyCollection<string> roles) =>
+            throw new InvalidOperationException(
+                "Token creation is not expected during registration tests.");
+    }
 }

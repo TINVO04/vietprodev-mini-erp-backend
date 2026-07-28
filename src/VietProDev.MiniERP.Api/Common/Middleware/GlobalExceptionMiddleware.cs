@@ -44,6 +44,13 @@ public sealed class GlobalExceptionMiddleware(
                 exception.Message,
                 exception.Errors);
         }
+        catch (UnauthorizedException exception)
+        {
+            await WriteResponseAsync(
+                context,
+                StatusCodes.Status401Unauthorized,
+                exception.Message);
+        }
         catch (Exception exception)
         {
             logger.LogError(

@@ -7,4 +7,8 @@ public interface IAuthService
     Task<UserProfileResponse> RegisterAsync(
         RegisterRequest request,
         CancellationToken cancellationToken = default);
+
+    Task<AuthTokenResponse> LoginAsync(
+        LoginRequest request,
+        CancellationToken cancellationToken = default);
 }

@@ -11,8 +11,11 @@ namespace VietProDev.MiniERP.Api.Features.Auth;
 public sealed class AuthService(
     AppDbContext dbContext,
     IPasswordHasher<User> passwordHasher,
+    ITokenService tokenService,
     ILogger<AuthService> logger) : IAuthService
 {
+    private const string InvalidCredentialsMessage = "Email or password is invalid.";
+
     public async Task<UserProfileResponse> RegisterAsync(
         RegisterRequest request,
         CancellationToken cancellationToken = default)
@@ -42,6 +45,45 @@ public sealed class AuthService(
             user.Email,
             [],
             user.CreatedAtUtc);
+    }
+
+    public async Task<AuthTokenResponse> LoginAsync(
+        LoginRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedEmail = NormalizeEmail(request.Email);
+        var user = await dbContext.Users
+            .AsNoTracking()
+            .Include(candidate => candidate.UserRoles)
+            .ThenInclude(userRole => userRole.Role)
+            .SingleOrDefaultAsync(
+                candidate => candidate.Email == normalizedEmail,
+                cancellationToken);
+
+        if (user is null || !user.IsActive)
+        {
+            logger.LogWarning("A login attempt was rejected because the credentials were invalid.");
+            throw CreateInvalidCredentialsException();
+        }
+
+        var verificationResult = passwordHasher.VerifyHashedPassword(
+            user,
+            user.PasswordHash,
+            request.Password);
+
+        if (verificationResult == PasswordVerificationResult.Failed)
+        {
+            logger.LogWarning("A login attempt was rejected because the credentials were invalid.");
+            throw CreateInvalidCredentialsException();
+        }
+
+        var roles = user.UserRoles
+            .Select(userRole => userRole.Role.Name)
+            .ToArray();
+
+        logger.LogInformation("User {UserId} logged in successfully.", user.Id);
+
+        return tokenService.CreateAccessToken(user, roles);
     }
 
     private async Task EnsureEmailIsUniqueAsync(
@@ -89,6 +131,9 @@ public sealed class AuthService(
             {
                 [nameof(RegisterRequest.Email)] = ["Email must be unique."]
             });
+
+    private static UnauthorizedException CreateInvalidCredentialsException() =>
+        new(InvalidCredentialsMessage);
 
     private static string NormalizeEmail(string email) =>
         email.Trim().ToLowerInvariant();
