@@ -1,0 +1,286 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using VietProDev.MiniERP.Api.Data;
+using VietProDev.MiniERP.Api.Data.Entities;
+using VietProDev.MiniERP.Api.Features.PurchaseOrders;
+
+namespace VietProDev.MiniERP.Api.Tests.Integration.PurchaseOrders;
+
+public sealed class PurchaseOrderPostgreSqlIntegrationTests
+{
+    private const string ConnectionStringEnvironmentVariable =
+        "InventoryIntegrationTests__ConnectionString";
+    private const string PurchaseOrderReferenceType = "PURCHASE_ORDER";
+
+    [PostgreSqlFact]
+    public async Task ConfirmAsync_MultipleItems_ImportsNewAndExistingInventoryOncePerItem()
+    {
+        var fixture = await SeedDraftOrderAsync();
+
+        try
+        {
+            await using (var confirmationDbContext = CreateDbContext())
+            {
+                var service = new PurchaseOrderService(
+                    confirmationDbContext,
+                    NullLogger<PurchaseOrderService>.Instance);
+
+                var response = await service.ConfirmAsync(fixture.PurchaseOrderId);
+
+                Assert.Equal(PurchaseOrderStatus.Confirmed, response.Status);
+                Assert.NotNull(response.ConfirmedAtUtc);
+                Assert.Null(response.CancelledAtUtc);
+                Assert.Equal(2, response.Items.Count);
+            }
+
+            await using var verificationDbContext = CreateDbContext();
+            var order = await verificationDbContext.PurchaseOrders
+                .AsNoTracking()
+                .SingleAsync(existingOrder =>
+                    existingOrder.Id == fixture.PurchaseOrderId);
+            var inventories = await verificationDbContext.Inventory
+                .AsNoTracking()
+                .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
+                .OrderBy(inventory => inventory.ProductId)
+                .ToListAsync();
+            var transactions = await verificationDbContext.StockTransactions
+                .AsNoTracking()
+                .Where(transaction =>
+                    transaction.ReferenceType == PurchaseOrderReferenceType &&
+                    transaction.ReferenceId == fixture.PurchaseOrderId)
+                .OrderBy(transaction => transaction.ProductId)
+                .ToListAsync();
+
+            Assert.Equal(PurchaseOrderStatus.Confirmed, order.Status);
+            Assert.NotNull(order.ConfirmedAtUtc);
+            Assert.Null(order.CancelledAtUtc);
+
+            Assert.Equal(2, inventories.Count);
+            Assert.Equal(
+                fixture.NewInventoryQuantity,
+                inventories.Single(inventory =>
+                    inventory.ProductId == fixture.NewInventoryProductId).Quantity);
+            var existingInventory = inventories.Single(inventory =>
+                inventory.ProductId == fixture.ExistingInventoryProductId);
+            Assert.Equal(fixture.ExistingInventoryId, existingInventory.Id);
+            Assert.Equal(
+                fixture.ExistingInventoryInitialQuantity +
+                fixture.ExistingInventoryImportQuantity,
+                existingInventory.Quantity);
+
+            Assert.Equal(2, transactions.Count);
+            var newInventoryTransactions = transactions.Where(transaction =>
+                transaction.ProductId == fixture.NewInventoryProductId);
+            var newInventoryTransaction = Assert.Single(newInventoryTransactions);
+            Assert.Equal(StockTransactionType.Import, newInventoryTransaction.Type);
+            Assert.Equal(
+                fixture.NewInventoryQuantity,
+                newInventoryTransaction.Quantity);
+
+            var existingInventoryTransactions = transactions.Where(transaction =>
+                transaction.ProductId == fixture.ExistingInventoryProductId);
+            var existingInventoryTransaction = Assert.Single(existingInventoryTransactions);
+            Assert.Equal(StockTransactionType.Import, existingInventoryTransaction.Type);
+            Assert.Equal(
+                fixture.ExistingInventoryImportQuantity,
+                existingInventoryTransaction.Quantity);
+        }
+        finally
+        {
+            await CleanupAsync(fixture);
+        }
+    }
+
+    private static AppDbContext CreateDbContext()
+    {
+        var connectionString = Environment.GetEnvironmentVariable(
+            ConnectionStringEnvironmentVariable)
+            ?? throw new InvalidOperationException(
+                $"Environment variable '{ConnectionStringEnvironmentVariable}' is not configured.");
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql(connectionString)
+            .Options;
+
+        return new AppDbContext(options);
+    }
+
+    private static async Task<PurchaseOrderFixture> SeedDraftOrderAsync()
+    {
+        await using var dbContext = CreateDbContext();
+        await dbContext.Database.MigrateAsync();
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        var category = new Category
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Purchase order integration category {suffix}",
+            IsActive = true
+        };
+        var unit = new Unit
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Purchase order integration unit {suffix}",
+            Symbol = "poit",
+            IsActive = true
+        };
+        var supplier = new Supplier
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Purchase order integration supplier {suffix}",
+            IsActive = true,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+        var newInventoryProduct = CreateProduct(
+            category.Id,
+            unit.Id,
+            suffix,
+            "new",
+            now);
+        var existingInventoryProduct = CreateProduct(
+            category.Id,
+            unit.Id,
+            suffix,
+            "existing",
+            now);
+        var existingInventory = new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = existingInventoryProduct.Id,
+            Quantity = 10.250m,
+            UpdatedAtUtc = now
+        };
+        var purchaseOrder = new PurchaseOrder
+        {
+            Id = Guid.NewGuid(),
+            OrderNumber = $"PO-IT-{suffix}",
+            SupplierId = supplier.Id,
+            Status = PurchaseOrderStatus.Draft,
+            TotalAmount = 72.50m,
+            OrderedAtUtc = now,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+            Items =
+            [
+                new PurchaseOrderItem
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = newInventoryProduct.Id,
+                    Quantity = 2.500m,
+                    UnitPrice = 15.00m,
+                    LineTotal = 37.50m
+                },
+                new PurchaseOrderItem
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = existingInventoryProduct.Id,
+                    Quantity = 3.500m,
+                    UnitPrice = 10.00m,
+                    LineTotal = 35.00m
+                }
+            ]
+        };
+
+        dbContext.Categories.Add(category);
+        dbContext.Units.Add(unit);
+        dbContext.Suppliers.Add(supplier);
+        dbContext.Products.AddRange(newInventoryProduct, existingInventoryProduct);
+        dbContext.Inventory.Add(existingInventory);
+        dbContext.PurchaseOrders.Add(purchaseOrder);
+        await dbContext.SaveChangesAsync();
+
+        return new PurchaseOrderFixture(
+            purchaseOrder.Id,
+            supplier.Id,
+            category.Id,
+            unit.Id,
+            newInventoryProduct.Id,
+            existingInventoryProduct.Id,
+            existingInventory.Id,
+            2.500m,
+            existingInventory.Quantity,
+            3.500m);
+    }
+
+    private static Product CreateProduct(
+        Guid categoryId,
+        Guid unitId,
+        string suffix,
+        string variant,
+        DateTimeOffset now) =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            CategoryId = categoryId,
+            UnitId = unitId,
+            Sku = $"PO-IT-{variant}-{suffix}",
+            Name = $"Purchase order integration product {variant} {suffix}",
+            CostPrice = 10,
+            SellingPrice = 20,
+            IsActive = true,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+
+    private static async Task CleanupAsync(PurchaseOrderFixture fixture)
+    {
+        await using var dbContext = CreateDbContext();
+
+        await dbContext.StockTransactions
+            .Where(transaction =>
+                transaction.ReferenceType == PurchaseOrderReferenceType &&
+                transaction.ReferenceId == fixture.PurchaseOrderId)
+            .ExecuteDeleteAsync();
+        await dbContext.Inventory
+            .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
+            .ExecuteDeleteAsync();
+        await dbContext.PurchaseOrderItems
+            .Where(item => item.PurchaseOrderId == fixture.PurchaseOrderId)
+            .ExecuteDeleteAsync();
+        await dbContext.PurchaseOrders
+            .Where(order => order.Id == fixture.PurchaseOrderId)
+            .ExecuteDeleteAsync();
+        await dbContext.Products
+            .Where(product => fixture.ProductIds.Contains(product.Id))
+            .ExecuteDeleteAsync();
+        await dbContext.Suppliers
+            .Where(supplier => supplier.Id == fixture.SupplierId)
+            .ExecuteDeleteAsync();
+        await dbContext.Categories
+            .Where(category => category.Id == fixture.CategoryId)
+            .ExecuteDeleteAsync();
+        await dbContext.Units
+            .Where(unit => unit.Id == fixture.UnitId)
+            .ExecuteDeleteAsync();
+    }
+
+    private sealed record PurchaseOrderFixture(
+        Guid PurchaseOrderId,
+        Guid SupplierId,
+        Guid CategoryId,
+        Guid UnitId,
+        Guid NewInventoryProductId,
+        Guid ExistingInventoryProductId,
+        Guid ExistingInventoryId,
+        decimal NewInventoryQuantity,
+        decimal ExistingInventoryInitialQuantity,
+        decimal ExistingInventoryImportQuantity)
+    {
+        public Guid[] ProductIds =>
+            [NewInventoryProductId, ExistingInventoryProductId];
+    }
+
+    private sealed class PostgreSqlFactAttribute : FactAttribute
+    {
+        public PostgreSqlFactAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(
+                    ConnectionStringEnvironmentVariable)))
+            {
+                Skip =
+                    $"Set '{ConnectionStringEnvironmentVariable}' to run PostgreSQL integration tests.";
+            }
+        }
+    }
+}
