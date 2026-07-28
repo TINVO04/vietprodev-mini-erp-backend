@@ -490,12 +490,14 @@ public sealed class PurchaseOrderService(
             return;
         }
 
-        foreach (var productId in productIds)
-        {
-            await dbContext.Database.ExecuteSqlInterpolatedAsync(
-                $"SELECT id FROM products WHERE id = {productId} FOR UPDATE",
-                cancellationToken);
-        }
+        var orderedProductIds = productIds
+            .Distinct()
+            .Order()
+            .ToArray();
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM products WHERE id = ANY({orderedProductIds}) ORDER BY id FOR UPDATE",
+            cancellationToken);
     }
 
     private async Task<IDbContextTransaction?> BeginTransactionIfRelationalAsync(
