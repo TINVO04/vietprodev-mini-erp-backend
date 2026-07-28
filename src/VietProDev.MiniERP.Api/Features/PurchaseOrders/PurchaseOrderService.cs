@@ -1,0 +1,265 @@
+using FluentValidation;
+using FluentValidation.Results;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
+using VietProDev.MiniERP.Api.Common.Exceptions;
+using VietProDev.MiniERP.Api.Data;
+using VietProDev.MiniERP.Api.Data.Entities;
+using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
+
+namespace VietProDev.MiniERP.Api.Features.PurchaseOrders;
+
+public sealed class PurchaseOrderService(
+    AppDbContext dbContext,
+    ILogger<PurchaseOrderService> logger)
+{
+    private const decimal MaximumMoney = 9_999_999_999_999_999.99m;
+
+    public async Task<PurchaseOrderResponse> CreateAsync(
+        CreatePurchaseOrderRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var requestedItems = request.Items
+            ?? throw CreateValidationException(
+                nameof(CreatePurchaseOrderRequest.Items),
+                "Purchase order items are required.");
+        var productIds = requestedItems
+            .Select(item => item.ProductId)
+            .Distinct()
+            .Order()
+            .ToArray();
+
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+
+        try
+        {
+            var supplier = await GetActiveSupplierAsync(request.SupplierId, cancellationToken);
+            var products = await GetActiveProductsAsync(productIds, cancellationToken);
+            EnsureAllProductsWereFound(productIds, products);
+
+            var productsById = products.ToDictionary(product => product.Id);
+            var now = DateTimeOffset.UtcNow;
+            var order = new PurchaseOrder
+            {
+                Id = Guid.NewGuid(),
+                OrderNumber = CreateOrderNumber(now),
+                SupplierId = supplier.Id,
+                Status = PurchaseOrderStatus.Draft,
+                OrderedAtUtc = now,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
+            };
+
+            decimal totalAmount = 0;
+            foreach (var requestedItem in requestedItems)
+            {
+                var lineTotal = CalculateLineTotal(requestedItem);
+                totalAmount = AddToTotal(totalAmount, lineTotal);
+
+                order.Items.Add(new PurchaseOrderItem
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = requestedItem.ProductId,
+                    Quantity = requestedItem.Quantity,
+                    UnitPrice = requestedItem.UnitPrice,
+                    LineTotal = lineTotal
+                });
+            }
+
+            order.TotalAmount = totalAmount;
+            dbContext.PurchaseOrders.Add(order);
+            await SaveChangesHandlingOrderNumberConflictAsync(cancellationToken);
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            logger.LogInformation(
+                "Purchase order {PurchaseOrderId} with number {OrderNumber} was created.",
+                order.Id,
+                order.OrderNumber);
+
+            return MapToResponse(order, supplier, productsById);
+        }
+        catch
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+
+            throw;
+        }
+    }
+
+    private async Task<Supplier> GetActiveSupplierAsync(
+        Guid supplierId,
+        CancellationToken cancellationToken)
+    {
+        if (dbContext.Database.IsRelational())
+        {
+            return await dbContext.Suppliers
+                .FromSqlInterpolated(
+                    $"SELECT * FROM suppliers WHERE id = {supplierId} AND is_active = TRUE FOR UPDATE")
+                .SingleOrDefaultAsync(cancellationToken)
+                ?? throw new NotFoundException($"Supplier '{supplierId}' was not found.");
+        }
+
+        return await dbContext.Suppliers
+            .SingleOrDefaultAsync(
+                supplier => supplier.Id == supplierId && supplier.IsActive,
+                cancellationToken)
+            ?? throw new NotFoundException($"Supplier '{supplierId}' was not found.");
+    }
+
+    private async Task<IReadOnlyList<Product>> GetActiveProductsAsync(
+        Guid[] productIds,
+        CancellationToken cancellationToken)
+    {
+        if (dbContext.Database.IsRelational())
+        {
+            return await dbContext.Products
+                .FromSqlInterpolated(
+                    $"SELECT * FROM products WHERE id = ANY({productIds}) AND is_active = TRUE ORDER BY id FOR UPDATE")
+                .ToListAsync(cancellationToken);
+        }
+
+        return await dbContext.Products
+            .Where(product => productIds.Contains(product.Id) && product.IsActive)
+            .OrderBy(product => product.Id)
+            .ToListAsync(cancellationToken);
+    }
+
+    private static void EnsureAllProductsWereFound(
+        IReadOnlyCollection<Guid> requestedProductIds,
+        IReadOnlyCollection<Product> products)
+    {
+        var foundProductIds = products.Select(product => product.Id).ToHashSet();
+        var missingProductIds = requestedProductIds
+            .Where(productId => !foundProductIds.Contains(productId))
+            .ToArray();
+
+        if (missingProductIds.Length > 0)
+        {
+            throw new NotFoundException(
+                $"Products '{string.Join(", ", missingProductIds)}' were not found.");
+        }
+    }
+
+    private static decimal CalculateLineTotal(CreatePurchaseOrderItemRequest item)
+    {
+        try
+        {
+            var lineTotal = decimal.Round(
+                checked(item.Quantity * item.UnitPrice),
+                2,
+                MidpointRounding.AwayFromZero);
+
+            if (lineTotal > MaximumMoney)
+            {
+                throw CreateValidationException(
+                    nameof(CreatePurchaseOrderRequest.Items),
+                    $"Line total for product '{item.ProductId}' exceeds the supported amount.");
+            }
+
+            return lineTotal;
+        }
+        catch (OverflowException)
+        {
+            throw CreateValidationException(
+                nameof(CreatePurchaseOrderRequest.Items),
+                $"Line total for product '{item.ProductId}' exceeds the supported amount.");
+        }
+    }
+
+    private static decimal AddToTotal(decimal currentTotal, decimal lineTotal)
+    {
+        try
+        {
+            var total = checked(currentTotal + lineTotal);
+            if (total > MaximumMoney)
+            {
+                throw CreateValidationException(
+                    nameof(CreatePurchaseOrderRequest.Items),
+                    "Purchase order total amount exceeds the supported amount.");
+            }
+
+            return total;
+        }
+        catch (OverflowException)
+        {
+            throw CreateValidationException(
+                nameof(CreatePurchaseOrderRequest.Items),
+                "Purchase order total amount exceeds the supported amount.");
+        }
+    }
+
+    private async Task<IDbContextTransaction?> BeginTransactionIfRelationalAsync(
+        CancellationToken cancellationToken) =>
+        dbContext.Database.IsRelational()
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+    private async Task SaveChangesHandlingOrderNumberConflictAsync(
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception)
+            when (exception.InnerException is PostgresException
+            {
+                SqlState: PostgresErrorCodes.UniqueViolation,
+                ConstraintName: "ux_purchase_orders_order_number"
+            })
+        {
+            logger.LogWarning(
+                "The purchase order number unique constraint {ConstraintName} was violated.",
+                "ux_purchase_orders_order_number");
+
+            throw new ConflictException("Purchase order number already exists.");
+        }
+    }
+
+    private static string CreateOrderNumber(DateTimeOffset now) =>
+        $"PO-{now:yyyyMMdd}-{Guid.NewGuid():N}";
+
+    private static ValidationException CreateValidationException(
+        string propertyName,
+        string message) =>
+        new([new ValidationFailure(propertyName, message)]);
+
+    private static PurchaseOrderResponse MapToResponse(
+        PurchaseOrder order,
+        Supplier supplier,
+        IReadOnlyDictionary<Guid, Product> productsById) =>
+        new(
+            order.Id,
+            order.OrderNumber,
+            supplier.Id,
+            supplier.Name,
+            order.Status,
+            order.TotalAmount,
+            order.OrderedAtUtc,
+            order.ConfirmedAtUtc,
+            order.CancelledAtUtc,
+            order.CreatedAtUtc,
+            order.UpdatedAtUtc,
+            order.Items
+                .Select(item =>
+                {
+                    var product = productsById[item.ProductId];
+                    return new PurchaseOrderItemResponse(
+                        item.Id,
+                        product.Id,
+                        product.Name,
+                        product.Sku,
+                        item.Quantity,
+                        item.UnitPrice,
+                        item.LineTotal);
+                })
+                .ToList());
+}
