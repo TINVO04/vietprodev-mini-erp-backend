@@ -1,0 +1,251 @@
+using FluentValidation;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using VietProDev.MiniERP.Api.Common.Exceptions;
+using VietProDev.MiniERP.Api.Data;
+using VietProDev.MiniERP.Api.Data.Entities;
+using VietProDev.MiniERP.Api.Features.PurchaseOrders;
+using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
+
+namespace VietProDev.MiniERP.Api.Tests;
+
+public sealed class PurchaseOrderServiceTests
+{
+    [Fact]
+    public async Task CreateAsync_ValidRequest_CreatesDraftOrderAndCalculatesTotals()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var firstProduct = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var secondProduct = await SeedProductAsync(dbContext, "MOUSE-001", "Mouse");
+        var service = CreateService(dbContext);
+        var request = new CreatePurchaseOrderRequest(
+            supplier.Id,
+            [
+                new CreatePurchaseOrderItemRequest(firstProduct.Id, 2, 1000.25m),
+                new CreatePurchaseOrderItemRequest(secondProduct.Id, 3.5m, 50.10m)
+            ]);
+
+        var result = await service.CreateAsync(request);
+
+        Assert.Equal(PurchaseOrderStatus.Draft, result.Status);
+        Assert.StartsWith("PO-", result.OrderNumber);
+        Assert.Equal(supplier.Id, result.SupplierId);
+        Assert.Equal(supplier.Name, result.SupplierName);
+        Assert.Equal(2175.85m, result.TotalAmount);
+        Assert.Equal(2, result.Items.Count);
+        Assert.Contains(result.Items, item =>
+            item.ProductId == firstProduct.Id && item.LineTotal == 2000.50m);
+        Assert.Contains(result.Items, item =>
+            item.ProductId == secondProduct.Id && item.LineTotal == 175.35m);
+
+        var persistedOrder = await dbContext.PurchaseOrders
+            .Include(order => order.Items)
+            .SingleAsync();
+        Assert.Equal(PurchaseOrderStatus.Draft, persistedOrder.Status);
+        Assert.Equal(result.TotalAmount, persistedOrder.TotalAmount);
+        Assert.Null(persistedOrder.ConfirmedAtUtc);
+        Assert.Null(persistedOrder.CancelledAtUtc);
+    }
+
+    [Fact]
+    public async Task CreateAsync_ValidRequest_DoesNotChangeInventoryOrCreateStockTransactions()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        dbContext.Inventory.Add(new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Quantity = 25,
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await service.CreateAsync(CreateRequest(supplier.Id, product.Id));
+
+        Assert.Equal(
+            25,
+            (await dbContext.Inventory.SingleAsync(item => item.ProductId == product.Id)).Quantity);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateAsync_MissingSupplier_ThrowsNotFoundAndDoesNotCreateOrder()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var service = CreateService(dbContext);
+
+        var exception = await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.CreateAsync(CreateRequest(Guid.NewGuid(), product.Id)));
+
+        Assert.StartsWith("Supplier", exception.Message);
+        Assert.Empty(await dbContext.PurchaseOrders.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateAsync_InactiveSupplier_ThrowsNotFoundAndDoesNotCreateOrder()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext, isActive: false);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.CreateAsync(CreateRequest(supplier.Id, product.Id)));
+
+        Assert.Empty(await dbContext.PurchaseOrders.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateAsync_MissingProduct_ThrowsNotFoundAndDoesNotCreateOrder()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var service = CreateService(dbContext);
+
+        var exception = await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.CreateAsync(CreateRequest(supplier.Id, Guid.NewGuid())));
+
+        Assert.StartsWith("Products", exception.Message);
+        Assert.Empty(await dbContext.PurchaseOrders.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateAsync_InactiveProduct_ThrowsNotFoundAndDoesNotCreateOrder()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            isActive: false);
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.CreateAsync(CreateRequest(supplier.Id, product.Id)));
+
+        Assert.Empty(await dbContext.PurchaseOrders.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateAsync_LineTotalExceedsDatabasePrecision_ThrowsValidationException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var service = CreateService(dbContext);
+        var request = new CreatePurchaseOrderRequest(
+            supplier.Id,
+            [
+                new CreatePurchaseOrderItemRequest(
+                    product.Id,
+                    999_999_999_999_999.999m,
+                    9_999_999_999_999_999.99m)
+            ]);
+
+        var exception = await Assert.ThrowsAsync<ValidationException>(() =>
+            service.CreateAsync(request));
+
+        Assert.Contains(exception.Errors, error =>
+            error.ErrorMessage.Contains("Line total", StringComparison.Ordinal));
+        Assert.Empty(await dbContext.PurchaseOrders.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateAsync_TotalAmountExceedsDatabasePrecision_ThrowsValidationException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var firstProduct = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var secondProduct = await SeedProductAsync(dbContext, "MOUSE-001", "Mouse");
+        var service = CreateService(dbContext);
+        var request = new CreatePurchaseOrderRequest(
+            supplier.Id,
+            [
+                new CreatePurchaseOrderItemRequest(firstProduct.Id, 1, 6_000_000_000_000_000m),
+                new CreatePurchaseOrderItemRequest(secondProduct.Id, 1, 6_000_000_000_000_000m)
+            ]);
+
+        var exception = await Assert.ThrowsAsync<ValidationException>(() =>
+            service.CreateAsync(request));
+
+        Assert.Contains(exception.Errors, error =>
+            error.ErrorMessage.Contains("total amount", StringComparison.Ordinal));
+        Assert.Empty(await dbContext.PurchaseOrders.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateAsync_FractionalLineTotal_RoundsToTwoDecimalPlacesAwayFromZero()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var service = CreateService(dbContext);
+        var request = new CreatePurchaseOrderRequest(
+            supplier.Id,
+            [new CreatePurchaseOrderItemRequest(product.Id, 1.005m, 1m)]);
+
+        var result = await service.CreateAsync(request);
+
+        Assert.Equal(1.01m, result.Items.Single().LineTotal);
+        Assert.Equal(1.01m, result.TotalAmount);
+    }
+
+    private static CreatePurchaseOrderRequest CreateRequest(Guid supplierId, Guid productId) =>
+        new(
+            supplierId,
+            [new CreatePurchaseOrderItemRequest(productId, 2, 1000)]);
+
+    private static PurchaseOrderService CreateService(AppDbContext dbContext) =>
+        new(dbContext, NullLogger<PurchaseOrderService>.Instance);
+
+    private static async Task<Supplier> SeedSupplierAsync(
+        AppDbContext dbContext,
+        bool isActive = true)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var supplier = new Supplier
+        {
+            Id = Guid.NewGuid(),
+            Name = "VietPro Supplier",
+            IsActive = isActive,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+
+        dbContext.Suppliers.Add(supplier);
+        await dbContext.SaveChangesAsync();
+        return supplier;
+    }
+
+    private static async Task<Product> SeedProductAsync(
+        AppDbContext dbContext,
+        string sku,
+        string name,
+        bool isActive = true)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var product = new Product
+        {
+            Id = Guid.NewGuid(),
+            Name = name,
+            Sku = sku,
+            CostPrice = 100,
+            SellingPrice = 120,
+            IsActive = isActive,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+            CategoryId = Guid.NewGuid(),
+            UnitId = Guid.NewGuid()
+        };
+
+        dbContext.Products.Add(product);
+        await dbContext.SaveChangesAsync();
+        return product;
+    }
+}
