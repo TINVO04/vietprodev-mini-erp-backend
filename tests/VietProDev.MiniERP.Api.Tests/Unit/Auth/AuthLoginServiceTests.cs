@@ -87,6 +87,30 @@ public sealed class AuthLoginServiceTests
     }
 
     [Fact]
+    public async Task LoginAsync_HashNeedsUpgrade_RehashesAndPersistsPassword()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var passwordHasher = new RehashingPasswordHasher();
+        var user = await SeedUserAsync(
+            dbContext,
+            passwordHasher,
+            email: "staff@example.com",
+            password: "StrongPassword123!",
+            isActive: true);
+        var originalHash = user.PasswordHash;
+        var originalUpdatedAtUtc = user.UpdatedAtUtc;
+        var service = CreateService(dbContext, passwordHasher, new RecordingTokenService());
+
+        await service.LoginAsync(
+            new LoginRequest("staff@example.com", "StrongPassword123!"));
+
+        var persistedUser = await dbContext.Users.SingleAsync();
+        Assert.NotEqual(originalHash, persistedUser.PasswordHash);
+        Assert.True(persistedUser.UpdatedAtUtc >= originalUpdatedAtUtc);
+        Assert.Equal(2, passwordHasher.HashCallCount);
+    }
+
+    [Fact]
     public async Task LoginAsync_UnknownEmail_DoesNotCreateToken()
     {
         await using var dbContext = TestDbContextFactory.Create();
@@ -150,6 +174,24 @@ public sealed class AuthLoginServiceTests
         await dbContext.SaveChangesAsync();
 
         return user;
+    }
+
+    private sealed class RehashingPasswordHasher : IPasswordHasher<User>
+    {
+        private int hashCallCount;
+
+        public int HashCallCount => hashCallCount;
+
+        public string HashPassword(User user, string password) =>
+            $"hash-{Interlocked.Increment(ref hashCallCount)}-{password}";
+
+        public PasswordVerificationResult VerifyHashedPassword(
+            User user,
+            string hashedPassword,
+            string providedPassword) =>
+            hashedPassword.EndsWith($"-{providedPassword}", StringComparison.Ordinal)
+                ? PasswordVerificationResult.SuccessRehashNeeded
+                : PasswordVerificationResult.Failed;
     }
 
     private sealed class RecordingTokenService : ITokenService

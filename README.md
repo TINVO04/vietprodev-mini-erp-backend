@@ -48,7 +48,7 @@ dotnet user-secrets set "Jwt:SigningKey" "REPLACE_WITH_A_RANDOM_SECRET_AT_LEAST_
 dotnet user-secrets set "Jwt:ExpirationMinutes" "60" --project src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
 ```
 
-`Jwt:SigningKey` ở trên chỉ là placeholder hướng dẫn. Khi chạy thật, thay bằng secret ngẫu nhiên đủ dài và không đưa giá trị đó vào source code, tài liệu, log hoặc Git.
+`Jwt:SigningKey` ở trên chỉ là placeholder hướng dẫn. Khi chạy thật, thay bằng secret ngẫu nhiên có ít nhất 32 byte UTF-8 và không đưa giá trị đó vào source code, tài liệu, log hoặc Git. `Jwt:ExpirationMinutes` phải nằm trong khoảng 1–1440 phút để tránh token có thời hạn vô hạn hoặc quá dài ngoài ý muốn.
 
 Restore, build và test:
 
@@ -81,7 +81,7 @@ Sau khi chạy project:
 4. Dán access token vào ô Bearer authentication, không thêm chữ `Bearer` vì Swagger tự tạo đúng header.
 5. Gọi `GET /api/auth/profile`.
 
-Không đưa access token thật vào README, issue, Pull Request, log hoặc screenshot công khai. Access token là thông tin xác thực tạm thời và phải được bảo vệ tương tự mật khẩu trong thời gian còn hiệu lực.
+Không đưa access token thật vào README, issue, Pull Request, log hoặc screenshot công khai. Access token là thông tin xác thực tạm thời và phải được bảo vệ tương tự mật khẩu trong thời gian còn hiệu lực. Swagger chỉ đánh dấu Bearer security trên endpoint có `[Authorize]`; Register/Login vẫn là endpoint anonymous.
 
 ## Auth API
 
@@ -113,7 +113,7 @@ Ví dụ login:
 }
 ```
 
-Response login trả `data.accessToken`, `data.tokenType` và `data.expiresAtUtc`. Tài liệu cố ý không chứa JWT mẫu vì token thật không nên được commit hoặc chia sẻ.
+Response login trả `data.accessToken`, `data.tokenType` và `data.expiresAtUtc`. Tài liệu cố ý không chứa JWT mẫu vì token thật không nên được commit hoặc chia sẻ. Nếu ASP.NET Core phát hiện password hash cũ cần nâng cấp, login thành công sẽ tự tạo hash mới và lưu lại mà không thay đổi password người dùng.
 
 Gọi profile ngoài Swagger:
 

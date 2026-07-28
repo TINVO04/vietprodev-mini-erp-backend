@@ -53,7 +53,6 @@ public sealed class AuthService(
     {
         var normalizedEmail = NormalizeEmail(request.Email);
         var user = await dbContext.Users
-            .AsNoTracking()
             .Include(candidate => candidate.UserRoles)
             .ThenInclude(userRole => userRole.Role)
             .SingleOrDefaultAsync(
@@ -77,8 +76,20 @@ public sealed class AuthService(
             throw CreateInvalidCredentialsException();
         }
 
+        if (verificationResult == PasswordVerificationResult.SuccessRehashNeeded)
+        {
+            user.PasswordHash = passwordHasher.HashPassword(user, request.Password);
+            user.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            logger.LogInformation(
+                "The password hash for user {UserId} was upgraded during login.",
+                user.Id);
+        }
+
         var roles = user.UserRoles
             .Select(userRole => userRole.Role.Name)
+            .OrderBy(roleName => roleName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
         logger.LogInformation("User {UserId} logged in successfully.", user.Id);
@@ -98,6 +109,7 @@ public sealed class AuthService(
                 candidate.Email,
                 candidate.UserRoles
                     .Select(userRole => userRole.Role.Name)
+                    .OrderBy(roleName => roleName)
                     .ToArray(),
                 candidate.CreatedAtUtc))
             .SingleOrDefaultAsync(cancellationToken);
@@ -140,7 +152,6 @@ public sealed class AuthService(
             })
         {
             logger.LogWarning(
-                exception,
                 "The user email unique constraint {ConstraintName} was violated during registration.",
                 "ux_users_email");
 

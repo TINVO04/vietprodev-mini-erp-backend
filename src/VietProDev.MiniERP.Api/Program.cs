@@ -1,3 +1,5 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using System.Text;
 using FluentValidation;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -7,6 +9,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using VietProDev.MiniERP.Api.Common.Middleware;
+using VietProDev.MiniERP.Api.Common.OpenApi;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Common.Validation;
 using VietProDev.MiniERP.Api.Data;
@@ -35,8 +38,12 @@ builder.Services.AddOptions<JwtOptions>()
     .Bind(jwtSection)
     .Validate(options => !string.IsNullOrWhiteSpace(options.Issuer), "JWT issuer is required.")
     .Validate(options => !string.IsNullOrWhiteSpace(options.Audience), "JWT audience is required.")
-    .Validate(options => options.SigningKey.Length >= 32, "JWT signing key must contain at least 32 characters.")
-    .Validate(options => options.ExpirationMinutes > 0, "JWT expiration must be greater than zero minutes.")
+    .Validate(
+        options => Encoding.UTF8.GetByteCount(options.SigningKey) >= JwtOptions.MinimumSigningKeyBytes,
+        $"JWT signing key must contain at least {JwtOptions.MinimumSigningKeyBytes} UTF-8 bytes.")
+    .Validate(
+        options => options.ExpirationMinutes is > 0 and <= JwtOptions.MaximumExpirationMinutes,
+        $"JWT expiration must be between 1 and {JwtOptions.MaximumExpirationMinutes} minutes.")
     .ValidateOnStart();
 
 builder.Services.AddDbContext<AppDbContext>(options =>
@@ -80,6 +87,7 @@ builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
+        options.MapInboundClaims = false;
         options.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuer = true,
@@ -90,13 +98,18 @@ builder.Services
             IssuerSigningKey = new SymmetricSecurityKey(
                 Encoding.UTF8.GetBytes(jwtOptions.SigningKey)),
             ValidateLifetime = true,
-            ClockSkew = TimeSpan.Zero
+            RequireExpirationTime = true,
+            RequireSignedTokens = true,
+            ClockSkew = TimeSpan.Zero,
+            NameClaimType = JwtRegisteredClaimNames.Sub,
+            RoleClaimType = ClaimTypes.Role
         };
         options.Events = new JwtBearerEvents
         {
             OnChallenge = async context =>
             {
                 context.HandleResponse();
+                context.Response.Headers.WWWAuthenticate = JwtBearerDefaults.AuthenticationScheme;
                 await WriteAuthenticationFailureAsync(
                     context.Response,
                     StatusCodes.Status401Unauthorized,
@@ -126,17 +139,7 @@ builder.Services.AddSwaggerGen(options =>
         In = ParameterLocation.Header,
         Description = "Enter the JWT access token without the 'Bearer' prefix."
     });
-    options.AddSecurityRequirement(new OpenApiSecurityRequirement
-    {
-        [new OpenApiSecurityScheme
-        {
-            Reference = new OpenApiReference
-            {
-                Type = ReferenceType.SecurityScheme,
-                Id = "Bearer"
-            }
-        }] = []
-    });
+    options.OperationFilter<AuthorizeOperationFilter>();
 });
 
 var app = builder.Build();
@@ -167,7 +170,9 @@ static async Task WriteAuthenticationFailureAsync(
 
     response.StatusCode = statusCode;
     response.ContentType = "application/json";
-    await response.WriteAsJsonAsync(ApiResponse.FailureResult(message));
+    await response.WriteAsJsonAsync(
+        ApiResponse.FailureResult(message),
+        cancellationToken: response.HttpContext.RequestAborted);
 }
 
 static void ValidateJwtOptions(JwtOptions options)
@@ -182,16 +187,17 @@ static void ValidateJwtOptions(JwtOptions options)
         throw new InvalidOperationException("JWT audience is not configured.");
     }
 
-    if (string.IsNullOrWhiteSpace(options.SigningKey) || options.SigningKey.Length < 32)
+    if (string.IsNullOrWhiteSpace(options.SigningKey)
+        || Encoding.UTF8.GetByteCount(options.SigningKey) < JwtOptions.MinimumSigningKeyBytes)
     {
         throw new InvalidOperationException(
-            "JWT signing key must be configured with at least 32 characters.");
+            $"JWT signing key must be configured with at least {JwtOptions.MinimumSigningKeyBytes} UTF-8 bytes.");
     }
 
-    if (options.ExpirationMinutes <= 0)
+    if (options.ExpirationMinutes is <= 0 or > JwtOptions.MaximumExpirationMinutes)
     {
         throw new InvalidOperationException(
-            "JWT expiration must be configured with a value greater than zero minutes.");
+            $"JWT expiration must be configured between 1 and {JwtOptions.MaximumExpirationMinutes} minutes.");
     }
 }
 

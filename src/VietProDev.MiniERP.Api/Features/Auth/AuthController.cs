@@ -49,6 +49,7 @@ public sealed class AuthController(IAuthService authService) : ControllerBase
     [HttpGet("profile")]
     [ProducesResponseType(typeof(ApiResponse<UserProfileResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<ApiResponse<UserProfileResponse>>> GetProfile(
         CancellationToken cancellationToken)
     {

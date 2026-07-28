@@ -82,6 +82,8 @@ public sealed class GlobalExceptionMiddleware(
         context.Response.ContentType = "application/json";
 
         var response = ApiResponse.FailureResult(message, errors);
-        await context.Response.WriteAsJsonAsync(response);
+        await context.Response.WriteAsJsonAsync(
+            response,
+            cancellationToken: context.RequestAborted);
     }
 }

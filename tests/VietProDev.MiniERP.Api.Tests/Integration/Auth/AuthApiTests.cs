@@ -117,6 +117,7 @@ public sealed class AuthApiTests
         var response = await client.GetAsync("/api/auth/profile");
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("Bearer", response.Headers.WwwAuthenticate.Single().Scheme);
         var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
         Assert.NotNull(body);
         Assert.False(body.Success);
@@ -124,6 +125,23 @@ public sealed class AuthApiTests
         Assert.Equal(
             "Authentication is required or the access token is invalid.",
             body.Message);
+    }
+
+    [Fact]
+    public async Task RegisterAndLogin_AnonymousEndpoints_DoNotRequireBearerToken()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+
+        var registerResponse = await client.PostAsJsonAsync(
+            "/api/auth/register",
+            new RegisterRequest("anonymous@example.com", Password));
+        var loginResponse = await client.PostAsJsonAsync(
+            "/api/auth/login",
+            new LoginRequest("anonymous@example.com", Password));
+
+        Assert.Equal(HttpStatusCode.Created, registerResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, loginResponse.StatusCode);
     }
 
     [Fact]
@@ -137,6 +155,33 @@ public sealed class AuthApiTests
                 Guid.NewGuid(),
                 DateTimeOffset.UtcNow.AddMinutes(30),
                 "different-test-signing-key-with-at-least-32-bytes"));
+
+        var response = await client.GetAsync("/api/auth/profile");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+    }
+
+    [Theory]
+    [InlineData("Different.Issuer", Audience)]
+    [InlineData(Issuer, "Different.Audience")]
+    public async Task Profile_TokenWithWrongIssuerOrAudience_ReturnsUnauthorized(
+        string issuer,
+        string audience)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            CreateToken(
+                Guid.NewGuid(),
+                DateTimeOffset.UtcNow.AddMinutes(30),
+                SigningKey,
+                issuer,
+                audience));
 
         var response = await client.GetAsync("/api/auth/profile");
 
@@ -244,7 +289,9 @@ public sealed class AuthApiTests
     private static string CreateToken(
         Guid? userId,
         DateTimeOffset expiresAtUtc,
-        string signingKey)
+        string signingKey,
+        string issuer = Issuer,
+        string audience = Audience)
     {
         var issuedAtUtc = expiresAtUtc.AddMinutes(-30);
         var claims = new List<Claim>
@@ -259,8 +306,8 @@ public sealed class AuthApiTests
         }
 
         var token = new JwtSecurityToken(
-            issuer: Issuer,
-            audience: Audience,
+            issuer: issuer,
+            audience: audience,
             claims: claims,
             notBefore: issuedAtUtc.UtcDateTime,
             expires: expiresAtUtc.UtcDateTime,

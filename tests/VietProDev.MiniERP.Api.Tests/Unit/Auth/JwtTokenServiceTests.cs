@@ -24,11 +24,13 @@ public sealed class JwtTokenServiceTests
         var principal = ValidateToken(result.AccessToken);
 
         Assert.Equal("Bearer", result.TokenType);
+        Assert.Equal(user.Id.ToString(), principal.FindFirstValue(JwtRegisteredClaimNames.Sub));
         Assert.Equal(user.Id.ToString(), principal.FindFirstValue(ClaimTypes.NameIdentifier));
         Assert.Equal(user.Email, principal.FindFirstValue(ClaimTypes.Email));
         Assert.Contains(principal.FindAll(ClaimTypes.Role), claim => claim.Value == "Admin");
         Assert.Contains(principal.FindAll(ClaimTypes.Role), claim => claim.Value == "Staff");
         Assert.NotNull(principal.FindFirst(JwtRegisteredClaimNames.Jti));
+        Assert.NotNull(principal.FindFirst(JwtRegisteredClaimNames.Iat));
     }
 
     [Fact]
@@ -66,6 +68,10 @@ public sealed class JwtTokenServiceTests
 
     private static ClaimsPrincipal ValidateToken(string token)
     {
+        var handler = new JwtSecurityTokenHandler
+        {
+            MapInboundClaims = false
+        };
         var validationParameters = new TokenValidationParameters
         {
             ValidateIssuer = true,
@@ -76,14 +82,11 @@ public sealed class JwtTokenServiceTests
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)),
             ValidateLifetime = true,
             ClockSkew = TimeSpan.Zero,
-            NameClaimType = ClaimTypes.NameIdentifier,
+            NameClaimType = JwtRegisteredClaimNames.Sub,
             RoleClaimType = ClaimTypes.Role
         };
 
-        return new JwtSecurityTokenHandler().ValidateToken(
-            token,
-            validationParameters,
-            out _);
+        return handler.ValidateToken(token, validationParameters, out _);
     }
 
     private static User CreateUser() =>
