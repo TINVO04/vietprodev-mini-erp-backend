@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Categories.Dtos;
+using VietProDev.MiniERP.Api.Features.Inventory.Dtos;
 using VietProDev.MiniERP.Api.Features.Products.Dtos;
 using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
 using VietProDev.MiniERP.Api.Features.Suppliers.Dtos;
@@ -69,6 +70,137 @@ public sealed class PurchaseOrderApiTests
         Assert.Equal(createdOrder.Id, detailedOrder.Id);
         Assert.Equal(supplier.Name, detailedOrder.SupplierName);
         Assert.Equal(product.Name, Assert.Single(detailedOrder.Items).ProductName);
+    }
+
+    [Fact]
+    public async Task Confirm_DraftOrder_ReturnsConfirmedOrderAndImportsInventoryOnce()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var product = await CreateProductAsync(client);
+        var createdOrder = await CreatePurchaseOrderAsync(client, supplier.Id, product.Id);
+
+        var response = await client.PostAsync(
+            $"/api/purchase-orders/{createdOrder.Id}/confirm",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<PurchaseOrderResponse>>();
+        var confirmedOrder = Assert.IsType<PurchaseOrderResponse>(body?.Data);
+        Assert.True(body!.Success);
+        Assert.Equal(PurchaseOrderStatus.Confirmed, confirmedOrder.Status);
+        Assert.NotNull(confirmedOrder.ConfirmedAtUtc);
+        Assert.Null(confirmedOrder.CancelledAtUtc);
+
+        var inventoryResponse = await client.GetAsync($"/api/inventory/products/{product.Id}");
+        Assert.Equal(HttpStatusCode.OK, inventoryResponse.StatusCode);
+        var inventoryBody = await inventoryResponse.Content
+            .ReadFromJsonAsync<ApiResponse<InventoryResponse>>();
+        Assert.Equal(2m, Assert.IsType<InventoryResponse>(inventoryBody?.Data).Quantity);
+
+        var transactionsResponse = await client.GetAsync("/api/inventory/transactions");
+        Assert.Equal(HttpStatusCode.OK, transactionsResponse.StatusCode);
+        var transactionsBody = await transactionsResponse.Content
+            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<StockTransactionResponse>>>();
+        var transaction = Assert.Single(
+            Assert.IsAssignableFrom<IReadOnlyList<StockTransactionResponse>>(transactionsBody?.Data));
+        Assert.Equal(StockTransactionType.Import, transaction.Type);
+        Assert.Equal(2m, transaction.Quantity);
+        Assert.Equal("PURCHASE_ORDER", transaction.ReferenceType);
+        Assert.Equal(createdOrder.Id, transaction.ReferenceId);
+    }
+
+    [Fact]
+    public async Task Confirm_AlreadyConfirmedOrder_ReturnsUnifiedConflictWithoutDoubleImport()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var product = await CreateProductAsync(client);
+        var createdOrder = await CreatePurchaseOrderAsync(client, supplier.Id, product.Id);
+        var firstResponse = await client.PostAsync(
+            $"/api/purchase-orders/{createdOrder.Id}/confirm",
+            content: null);
+        firstResponse.EnsureSuccessStatusCode();
+
+        var secondResponse = await client.PostAsync(
+            $"/api/purchase-orders/{createdOrder.Id}/confirm",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, secondResponse.StatusCode);
+        var body = await secondResponse.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+
+        var inventoryResponse = await client.GetAsync($"/api/inventory/products/{product.Id}");
+        var inventoryBody = await inventoryResponse.Content
+            .ReadFromJsonAsync<ApiResponse<InventoryResponse>>();
+        Assert.Equal(2m, Assert.IsType<InventoryResponse>(inventoryBody?.Data).Quantity);
+
+        var transactionsResponse = await client.GetAsync("/api/inventory/transactions");
+        var transactionsBody = await transactionsResponse.Content
+            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<StockTransactionResponse>>>();
+        Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<StockTransactionResponse>>(
+            transactionsBody?.Data));
+    }
+
+    [Fact]
+    public async Task Confirm_CancelledOrder_ReturnsUnifiedConflictWithoutImportingInventory()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var product = await CreateProductAsync(client);
+        var createdOrder = await CreatePurchaseOrderAsync(client, supplier.Id, product.Id);
+        var cancelResponse = await client.PostAsync(
+            $"/api/purchase-orders/{createdOrder.Id}/cancel",
+            content: null);
+        cancelResponse.EnsureSuccessStatusCode();
+
+        var response = await client.PostAsync(
+            $"/api/purchase-orders/{createdOrder.Id}/confirm",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+
+        var inventoryResponse = await client.GetAsync($"/api/inventory/products/{product.Id}");
+        Assert.Equal(HttpStatusCode.OK, inventoryResponse.StatusCode);
+        var inventoryBody = await inventoryResponse.Content
+            .ReadFromJsonAsync<ApiResponse<InventoryResponse>>();
+        var inventory = Assert.IsType<InventoryResponse>(inventoryBody?.Data);
+        Assert.Equal(0m, inventory.Quantity);
+        Assert.Null(inventory.UpdatedAtUtc);
+
+        var transactionsResponse = await client.GetAsync("/api/inventory/transactions");
+        Assert.Equal(HttpStatusCode.OK, transactionsResponse.StatusCode);
+        var transactionsBody = await transactionsResponse.Content
+            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<StockTransactionResponse>>>();
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<StockTransactionResponse>>(
+            transactionsBody?.Data));
+    }
+
+    [Fact]
+    public async Task Confirm_MissingOrder_ReturnsUnifiedNotFound()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.PostAsync(
+            $"/api/purchase-orders/{Guid.NewGuid()}/confirm",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Null(body.Errors);
     }
 
     [Fact]
