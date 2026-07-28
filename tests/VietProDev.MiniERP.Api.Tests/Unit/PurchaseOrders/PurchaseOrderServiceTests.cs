@@ -180,6 +180,90 @@ public sealed class PurchaseOrderServiceTests
     }
 
     [Fact]
+    public async Task GetAllAsync_OrdersByOrderedTimeAndIdDescending()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var earlierOrder = CreateOrder(supplier, product, DateTimeOffset.UtcNow.AddDays(-1));
+        var laterTime = DateTimeOffset.UtcNow;
+        var lowerIdOrder = CreateOrder(
+            supplier,
+            product,
+            laterTime,
+            Guid.Parse("10000000-0000-0000-0000-000000000000"));
+        var higherIdOrder = CreateOrder(
+            supplier,
+            product,
+            laterTime,
+            Guid.Parse("20000000-0000-0000-0000-000000000000"));
+        dbContext.PurchaseOrders.AddRange(earlierOrder, lowerIdOrder, higherIdOrder);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var results = await service.GetAllAsync();
+
+        Assert.Equal(
+            [higherIdOrder.Id, lowerIdOrder.Id, earlierOrder.Id],
+            results.Select(order => order.Id).ToArray());
+        Assert.All(results, order => Assert.Equal(supplier.Name, order.SupplierName));
+        Assert.All(results, order => Assert.Single(order.Items));
+    }
+
+    [Fact]
+    public async Task GetAllAsync_ReadOnlyQuery_DoesNotTrackOrders()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        dbContext.PurchaseOrders.Add(CreateOrder(supplier, product, DateTimeOffset.UtcNow));
+        await dbContext.SaveChangesAsync();
+        dbContext.ChangeTracker.Clear();
+        var service = CreateService(dbContext);
+
+        var results = await service.GetAllAsync();
+
+        Assert.Single(results);
+        Assert.Empty(dbContext.ChangeTracker.Entries<PurchaseOrder>());
+        Assert.Empty(dbContext.ChangeTracker.Entries<PurchaseOrderItem>());
+    }
+
+    [Fact]
+    public async Task GetByIdAsync_ExistingOrder_ReturnsSupplierAndProductDetails()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var order = CreateOrder(supplier, product, DateTimeOffset.UtcNow);
+        dbContext.PurchaseOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        dbContext.ChangeTracker.Clear();
+        var service = CreateService(dbContext);
+
+        var result = await service.GetByIdAsync(order.Id);
+
+        Assert.Equal(order.Id, result.Id);
+        Assert.Equal(supplier.Name, result.SupplierName);
+        var item = Assert.Single(result.Items);
+        Assert.Equal(product.Name, item.ProductName);
+        Assert.Equal(product.Sku, item.ProductSku);
+        Assert.Empty(dbContext.ChangeTracker.Entries<PurchaseOrder>());
+        Assert.Empty(dbContext.ChangeTracker.Entries<PurchaseOrderItem>());
+    }
+
+    [Fact]
+    public async Task GetByIdAsync_MissingOrder_ThrowsNotFoundException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+
+        var exception = await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.GetByIdAsync(Guid.NewGuid()));
+
+        Assert.StartsWith("Purchase order", exception.Message);
+    }
+
+    [Fact]
     public async Task CreateAsync_FractionalLineTotal_RoundsToTwoDecimalPlacesAwayFromZero()
     {
         await using var dbContext = TestDbContextFactory.Create();
@@ -221,6 +305,35 @@ public sealed class PurchaseOrderServiceTests
         dbContext.Suppliers.Add(supplier);
         await dbContext.SaveChangesAsync();
         return supplier;
+    }
+
+    private static PurchaseOrder CreateOrder(
+        Supplier supplier,
+        Product product,
+        DateTimeOffset orderedAtUtc,
+        Guid? id = null)
+    {
+        var order = new PurchaseOrder
+        {
+            Id = id ?? Guid.NewGuid(),
+            OrderNumber = $"PO-{Guid.NewGuid():N}",
+            SupplierId = supplier.Id,
+            Status = PurchaseOrderStatus.Draft,
+            TotalAmount = 20,
+            OrderedAtUtc = orderedAtUtc,
+            CreatedAtUtc = orderedAtUtc,
+            UpdatedAtUtc = orderedAtUtc
+        };
+        order.Items.Add(new PurchaseOrderItem
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Quantity = 2,
+            UnitPrice = 10,
+            LineTotal = 20
+        });
+
+        return order;
     }
 
     private static async Task<Product> SeedProductAsync(
