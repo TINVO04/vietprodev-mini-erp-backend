@@ -1,9 +1,11 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
+using VietProDev.MiniERP.Api.Features.Products;
 using VietProDev.MiniERP.Api.Features.PurchaseOrders;
 using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
 using VietProDev.MiniERP.Api.Features.Suppliers;
@@ -283,6 +285,88 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
     }
 
     [PostgreSqlFact]
+    public async Task ConfirmAsync_ProductDeactivatedWhileWaitingForLock_RollsBackConfirmation()
+    {
+        var fixture = await SeedDraftOrderAsync();
+        var deactivationInterceptor = new ProductDeactivationLockInterceptor();
+        var confirmationInterceptor = new ProductConfirmationLockInterceptor();
+        using var timeoutCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        try
+        {
+            await using var deactivationDbContext = CreateDbContext(deactivationInterceptor);
+            await using var confirmationDbContext = CreateDbContext(confirmationInterceptor);
+            var productService = new ProductService(
+                deactivationDbContext,
+                NullLogger<ProductService>.Instance);
+            var purchaseOrderService = new PurchaseOrderService(
+                confirmationDbContext,
+                NullLogger<PurchaseOrderService>.Instance);
+
+            var deactivationTask = CaptureExceptionAsync(() =>
+                productService.DeleteAsync(
+                    fixture.NewInventoryProductId,
+                    timeoutCancellation.Token));
+            await deactivationInterceptor.LockAcquired.WaitAsync(
+                timeoutCancellation.Token);
+
+            var confirmationTask = CaptureExceptionAsync(() =>
+                purchaseOrderService.ConfirmAsync(
+                    fixture.PurchaseOrderId,
+                    timeoutCancellation.Token));
+            await confirmationInterceptor.LockAttempted.WaitAsync(
+                timeoutCancellation.Token);
+
+            deactivationInterceptor.Release();
+            var results = await Task.WhenAll(deactivationTask, confirmationTask);
+
+            Assert.Null(results[0]);
+            Assert.IsType<NotFoundException>(results[1]);
+
+            await using var verificationDbContext = CreateDbContext();
+            var order = await verificationDbContext.PurchaseOrders
+                .AsNoTracking()
+                .SingleAsync(existingOrder =>
+                    existingOrder.Id == fixture.PurchaseOrderId);
+            var products = await verificationDbContext.Products
+                .AsNoTracking()
+                .Where(product => fixture.ProductIds.Contains(product.Id))
+                .ToListAsync();
+            var inventories = await verificationDbContext.Inventory
+                .AsNoTracking()
+                .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
+                .ToListAsync();
+            var transactionCount = await verificationDbContext.StockTransactions
+                .CountAsync(transaction =>
+                    transaction.ReferenceType == PurchaseOrderReferenceType &&
+                    transaction.ReferenceId == fixture.PurchaseOrderId);
+
+            Assert.Equal(PurchaseOrderStatus.Draft, order.Status);
+            Assert.Null(order.ConfirmedAtUtc);
+            Assert.Null(order.CancelledAtUtc);
+            Assert.False(products.Single(product =>
+                product.Id == fixture.NewInventoryProductId).IsActive);
+            Assert.True(products.Single(product =>
+                product.Id == fixture.ExistingInventoryProductId).IsActive);
+
+            var existingInventory = Assert.Single(inventories);
+            Assert.Equal(
+                fixture.ExistingInventoryProductId,
+                existingInventory.ProductId);
+            Assert.Equal(fixture.ExistingInventoryId, existingInventory.Id);
+            Assert.Equal(
+                fixture.ExistingInventoryInitialQuantity,
+                existingInventory.Quantity);
+            Assert.Equal(0, transactionCount);
+        }
+        finally
+        {
+            deactivationInterceptor.Release();
+            await CleanupAsync(fixture);
+        }
+    }
+
+    [PostgreSqlFact]
     public async Task ConfirmAsync_ConcurrentRequests_ImportsInventoryOnlyOnce()
     {
         var fixture = await SeedDraftOrderAsync();
@@ -426,7 +510,7 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
     }
 
     private static AppDbContext CreateDbContext(
-        SaveChangesInterceptor? interceptor = null)
+        IInterceptor? interceptor = null)
     {
         var connectionString = Environment.GetEnvironmentVariable(
             ConnectionStringEnvironmentVariable)
@@ -706,6 +790,77 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
         public Guid[] ProductIds =>
             [NewInventoryProductId, ExistingInventoryProductId];
     }
+
+    private sealed class ProductDeactivationLockInterceptor : DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource lockAcquired = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource releaseSignal = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task LockAcquired => lockAcquired.Task;
+
+        public void Release() => releaseSignal.TrySetResult();
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (IsSingleProductLockCommand(command.CommandText))
+            {
+                lockAcquired.TrySetResult();
+                await releaseSignal.Task.WaitAsync(cancellationToken);
+            }
+
+            return await base.NonQueryExecutedAsync(
+                command,
+                eventData,
+                result,
+                cancellationToken);
+        }
+    }
+
+    private sealed class ProductConfirmationLockInterceptor : DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource lockAttempted = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task LockAttempted => lockAttempted.Task;
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (IsBatchedProductLockCommand(command.CommandText))
+            {
+                lockAttempted.TrySetResult();
+            }
+
+            return base.NonQueryExecutingAsync(
+                command,
+                eventData,
+                result,
+                cancellationToken);
+        }
+    }
+
+    private static bool IsSingleProductLockCommand(string commandText) =>
+        commandText.Contains(
+            "SELECT id FROM products",
+            StringComparison.OrdinalIgnoreCase) &&
+        commandText.Contains("FOR UPDATE", StringComparison.OrdinalIgnoreCase) &&
+        !commandText.Contains("ANY(", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsBatchedProductLockCommand(string commandText) =>
+        commandText.Contains(
+            "SELECT id FROM products",
+            StringComparison.OrdinalIgnoreCase) &&
+        commandText.Contains("FOR UPDATE", StringComparison.OrdinalIgnoreCase) &&
+        commandText.Contains("ANY(", StringComparison.OrdinalIgnoreCase);
 
     private sealed class PurchaseOrderConfirmationFailureInterceptor :
         SaveChangesInterceptor
