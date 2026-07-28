@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi.Models;
 using VietProDev.MiniERP.Api.Common.Middleware;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Common.Validation;
@@ -91,12 +92,52 @@ builder.Services
             ValidateLifetime = true,
             ClockSkew = TimeSpan.Zero
         };
+        options.Events = new JwtBearerEvents
+        {
+            OnChallenge = async context =>
+            {
+                context.HandleResponse();
+                await WriteAuthenticationFailureAsync(
+                    context.Response,
+                    StatusCodes.Status401Unauthorized,
+                    "Authentication is required or the access token is invalid.");
+            },
+            OnForbidden = async context =>
+            {
+                await WriteAuthenticationFailureAsync(
+                    context.Response,
+                    StatusCodes.Status403Forbidden,
+                    "You do not have permission to access this resource.");
+            }
+        };
     });
 builder.Services.AddAuthorization();
 builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
-    options.SupportNonNullableReferenceTypes());
+{
+    options.SupportNonNullableReferenceTypes();
+    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = ParameterLocation.Header,
+        Description = "Enter the JWT access token without the 'Bearer' prefix."
+    });
+    options.AddSecurityRequirement(new OpenApiSecurityRequirement
+    {
+        [new OpenApiSecurityScheme
+        {
+            Reference = new OpenApiReference
+            {
+                Type = ReferenceType.SecurityScheme,
+                Id = "Bearer"
+            }
+        }] = []
+    });
+});
 
 var app = builder.Build();
 
@@ -113,6 +154,21 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+
+static async Task WriteAuthenticationFailureAsync(
+    HttpResponse response,
+    int statusCode,
+    string message)
+{
+    if (response.HasStarted)
+    {
+        return;
+    }
+
+    response.StatusCode = statusCode;
+    response.ContentType = "application/json";
+    await response.WriteAsJsonAsync(ApiResponse.FailureResult(message));
+}
 
 static void ValidateJwtOptions(JwtOptions options)
 {

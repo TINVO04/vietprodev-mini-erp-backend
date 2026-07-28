@@ -117,6 +117,13 @@ public sealed class AuthApiTests
         var response = await client.GetAsync("/api/auth/profile");
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Equal(
+            "Authentication is required or the access token is invalid.",
+            body.Message);
     }
 
     [Fact]
@@ -134,6 +141,10 @@ public sealed class AuthApiTests
         var response = await client.GetAsync("/api/auth/profile");
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
     }
 
     [Fact]
