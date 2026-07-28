@@ -11,4 +11,8 @@ public interface IAuthService
     Task<AuthTokenResponse> LoginAsync(
         LoginRequest request,
         CancellationToken cancellationToken = default);
+
+    Task<UserProfileResponse> GetProfileAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default);
 }

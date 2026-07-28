@@ -75,4 +75,15 @@ internal sealed class MiniErpApiFactory : WebApplicationFactory<Program>
 
         await dbContext.SaveChangesAsync();
     }
+
+    public async Task DeactivateUserAsync(Guid userId)
+    {
+        await using var scope = Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var user = await dbContext.Users.SingleAsync(candidate => candidate.Id == userId);
+
+        user.IsActive = false;
+        user.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        await dbContext.SaveChangesAsync();
+    }
 }

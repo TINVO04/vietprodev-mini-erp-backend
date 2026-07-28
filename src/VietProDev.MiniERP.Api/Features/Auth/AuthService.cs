@@ -86,6 +86,30 @@ public sealed class AuthService(
         return tokenService.CreateAccessToken(user, roles);
     }
 
+    public async Task<UserProfileResponse> GetProfileAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        var user = await dbContext.Users
+            .AsNoTracking()
+            .Where(candidate => candidate.Id == userId && candidate.IsActive)
+            .Select(candidate => new UserProfileResponse(
+                candidate.Id,
+                candidate.Email,
+                candidate.UserRoles
+                    .Select(userRole => userRole.Role.Name)
+                    .ToArray(),
+                candidate.CreatedAtUtc))
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (user is null)
+        {
+            throw new UnauthorizedException("The authenticated user is not available.");
+        }
+
+        return user;
+    }
+
     private async Task EnsureEmailIsUniqueAsync(
         string normalizedEmail,
         CancellationToken cancellationToken)
