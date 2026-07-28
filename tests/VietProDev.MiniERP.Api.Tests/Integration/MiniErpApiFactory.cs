@@ -18,6 +18,12 @@ internal sealed class MiniErpApiFactory : WebApplicationFactory<Program>
         builder.UseSetting(
             "ConnectionStrings:DefaultConnection",
             "Host=localhost;Database=integration-tests;Username=test;Password=test");
+        builder.UseSetting("Jwt:Issuer", "VietProDev.MiniERP.Tests");
+        builder.UseSetting("Jwt:Audience", "VietProDev.MiniERP.Tests.Client");
+        builder.UseSetting(
+            "Jwt:SigningKey",
+            "integration-test-signing-key-with-at-least-32-bytes");
+        builder.UseSetting("Jwt:ExpirationMinutes", "60");
 
         builder.ConfigureServices(services =>
         {
@@ -67,6 +73,17 @@ internal sealed class MiniErpApiFactory : WebApplicationFactory<Program>
             UpdatedAtUtc = now
         });
 
+        await dbContext.SaveChangesAsync();
+    }
+
+    public async Task DeactivateUserAsync(Guid userId)
+    {
+        await using var scope = Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var user = await dbContext.Users.SingleAsync(candidate => candidate.Id == userId);
+
+        user.IsActive = false;
+        user.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await dbContext.SaveChangesAsync();
     }
 }

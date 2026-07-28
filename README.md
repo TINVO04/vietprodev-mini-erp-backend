@@ -15,6 +15,7 @@ Nền tảng hiện có:
 - Unit CRUD API với deactivation (soft delete).
 - Product CRUD API với deactivation (soft delete) và thông tin Category/Unit trong response.
 - Inventory API để nhập kho, xuất kho, xem tồn theo Product và xem lịch sử giao dịch.
+- Register, Login và Profile API với password hashing và JWT Bearer authentication.
 - FluentValidation cho request DTO.
 - Automated tests bằng xUnit.
 - `GET /api/health`.
@@ -26,6 +27,7 @@ Nền tảng hiện có:
 - ASP.NET Core Web API.
 - PostgreSQL.
 - Entity Framework Core và Npgsql.
+- JWT Bearer Authentication.
 - Swagger với Swashbuckle.
 
 ## Chạy project
@@ -36,11 +38,17 @@ Yêu cầu:
 - PostgreSQL chạy ở máy local.
 - Database tên `vietprodev_mini_erp`.
 
-Lưu connection string bằng User Secrets, không ghi password vào `appsettings.json`:
+Lưu connection string và JWT configuration bằng User Secrets, không ghi database password hoặc JWT signing key vào `appsettings.json`:
 
 ```powershell
 dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;Port=5432;Database=vietprodev_mini_erp;Username=postgres;Password=YOUR_POSTGRES_PASSWORD" --project src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
+dotnet user-secrets set "Jwt:Issuer" "VietProDev.MiniERP.Api" --project src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
+dotnet user-secrets set "Jwt:Audience" "VietProDev.MiniERP.Client" --project src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
+dotnet user-secrets set "Jwt:SigningKey" "REPLACE_WITH_A_RANDOM_SECRET_AT_LEAST_32_CHARACTERS" --project src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
+dotnet user-secrets set "Jwt:ExpirationMinutes" "60" --project src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
 ```
+
+`Jwt:SigningKey` ở trên chỉ là placeholder hướng dẫn. Khi chạy thật, thay bằng secret ngẫu nhiên có ít nhất 32 byte UTF-8 và không đưa giá trị đó vào source code, tài liệu, log hoặc Git. `Jwt:ExpirationMinutes` phải nằm trong khoảng 1–1440 phút để tránh token có thời hạn vô hạn hoặc quá dài ngoài ý muốn.
 
 Restore, build và test:
 
@@ -64,6 +72,57 @@ Sau khi chạy project:
 
 - Swagger UI: `http://localhost:5087/swagger/index.html`
 - OpenAPI JSON: `http://localhost:5087/swagger/v1/swagger.json`
+
+Để gọi endpoint cần đăng nhập trong Swagger:
+
+1. Gọi `POST /api/auth/register` để tạo user hoặc dùng user active đã có.
+2. Gọi `POST /api/auth/login` và copy giá trị `data.accessToken` trong response.
+3. Nhấn nút **Authorize** ở đầu trang Swagger.
+4. Dán access token vào ô Bearer authentication, không thêm chữ `Bearer` vì Swagger tự tạo đúng header.
+5. Gọi `GET /api/auth/profile`.
+
+Không đưa access token thật vào README, issue, Pull Request, log hoặc screenshot công khai. Access token là thông tin xác thực tạm thời và phải được bảo vệ tương tự mật khẩu trong thời gian còn hiệu lực. Swagger chỉ đánh dấu Bearer security trên endpoint có `[Authorize]`; Register/Login vẫn là endpoint anonymous.
+
+## Auth API
+
+```text
+POST /api/auth/register
+POST /api/auth/login
+GET  /api/auth/profile    Bearer token required
+```
+
+Ví dụ đăng ký:
+
+```json
+{
+  "email": "new.user@example.com",
+  "password": "ChangeThisExamplePassword123!"
+}
+```
+
+Email được trim và chuẩn hóa về chữ thường trước khi lưu. Email phải duy nhất; hai request đăng ký đồng thời cùng email vẫn được bảo vệ bởi unique constraint trong PostgreSQL.
+
+Ứng dụng không lưu password gốc. Password được biến đổi một chiều thành `password_hash` bằng ASP.NET Core Identity password hasher. Khi login, hệ thống kiểm tra password được gửi vào có khớp hash hay không; hệ thống không giải mã hash để lấy lại password cũ.
+
+Ví dụ login:
+
+```json
+{
+  "email": "new.user@example.com",
+  "password": "ChangeThisExamplePassword123!"
+}
+```
+
+Response login trả `data.accessToken`, `data.tokenType` và `data.expiresAtUtc`. Tài liệu cố ý không chứa JWT mẫu vì token thật không nên được commit hoặc chia sẻ. Nếu ASP.NET Core phát hiện password hash cũ cần nâng cấp, login thành công sẽ tự tạo hash mới và lưu lại mà không thay đổi password người dùng.
+
+Gọi profile ngoài Swagger:
+
+```http
+GET /api/auth/profile
+Authorization: Bearer YOUR_ACCESS_TOKEN
+```
+
+Profile lấy user ID từ JWT đã được xác minh, sau đó đọc lại database và chỉ trả user đang active. Request không có token, token sai chữ ký, token hết hạn hoặc user đã inactive trả HTTP 401 theo unified API response. Password và password hash không xuất hiện trong response đăng ký, login hoặc profile.
 
 ## Customer API
 
@@ -172,7 +231,9 @@ Chạy toàn bộ test:
 dotnet test VietProDev.MiniERP.sln --configuration Release
 ```
 
-Test project bao phủ validation, email normalization, uniqueness, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử và các quy tắc không deactivate dữ liệu đang được tham chiếu.
+Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử và các quy tắc không deactivate dữ liệu đang được tham chiếu.
+
+PostgreSQL integration tests đọc connection string từ biến môi trường `InventoryIntegrationTests__ConnectionString`. Nếu biến chưa được cấu hình, các test này được đánh dấu skip thay vì dùng connection string hard-code.
 
 ## Health API
 
@@ -219,7 +280,7 @@ Workflow tại [`.github/workflows/dotnet-ci.yml`](.github/workflows/dotnet-ci.y
 
 ## Lưu ý
 
-- Không commit password, connection string thật hoặc secret.
+- Không commit password, connection string thật, JWT signing key hoặc access token.
 - Database schema được quản lý bằng EF Core migrations trong project API.
 - Master data dùng `is_active` để deactivation trong luồng nghiệp vụ; không xóa vật lý mặc định.
 - Các trường actor audit được hoãn đến khi authentication và user context được triển khai.

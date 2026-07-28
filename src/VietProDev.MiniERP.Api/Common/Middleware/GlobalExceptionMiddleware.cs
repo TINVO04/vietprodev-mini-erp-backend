@@ -44,6 +44,13 @@ public sealed class GlobalExceptionMiddleware(
                 exception.Message,
                 exception.Errors);
         }
+        catch (UnauthorizedException exception)
+        {
+            await WriteResponseAsync(
+                context,
+                StatusCodes.Status401Unauthorized,
+                exception.Message);
+        }
         catch (Exception exception)
         {
             logger.LogError(
@@ -75,6 +82,8 @@ public sealed class GlobalExceptionMiddleware(
         context.Response.ContentType = "application/json";
 
         var response = ApiResponse.FailureResult(message, errors);
-        await context.Response.WriteAsJsonAsync(response);
+        await context.Response.WriteAsJsonAsync(
+            response,
+            cancellationToken: context.RequestAborted);
     }
 }
