@@ -1,0 +1,181 @@
+using System.Net;
+using System.Net.Http.Json;
+using VietProDev.MiniERP.Api.Common.Responses;
+using VietProDev.MiniERP.Api.Data.Entities;
+using VietProDev.MiniERP.Api.Features.Categories.Dtos;
+using VietProDev.MiniERP.Api.Features.Products.Dtos;
+using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
+using VietProDev.MiniERP.Api.Features.Suppliers.Dtos;
+using VietProDev.MiniERP.Api.Features.Units.Dtos;
+
+namespace VietProDev.MiniERP.Api.Tests.Integration.PurchaseOrders;
+
+public sealed class PurchaseOrderApiTests
+{
+    [Fact]
+    public async Task Create_ValidRequest_ReturnsCreatedDraftOrderWithBackendCalculatedTotals()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var product = await CreateProductAsync(client);
+        var request = new CreatePurchaseOrderRequest(
+            supplier.Id,
+            [new CreatePurchaseOrderItemRequest(product.Id, 2, 12.50m)]);
+
+        var response = await client.PostAsJsonAsync("/api/purchase-orders", request);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<PurchaseOrderResponse>>();
+        var purchaseOrder = Assert.IsType<PurchaseOrderResponse>(body?.Data);
+        Assert.True(body!.Success);
+        Assert.Equal(PurchaseOrderStatus.Draft, purchaseOrder.Status);
+        Assert.Equal(25m, purchaseOrder.TotalAmount);
+        Assert.Null(purchaseOrder.ConfirmedAtUtc);
+        Assert.Null(purchaseOrder.CancelledAtUtc);
+        Assert.Equal($"/api/purchase-orders/{purchaseOrder.Id}", response.Headers.Location?.AbsolutePath);
+
+        var item = Assert.Single(purchaseOrder.Items);
+        Assert.Equal(product.Id, item.ProductId);
+        Assert.Equal(product.Name, item.ProductName);
+        Assert.Equal(25m, item.LineTotal);
+    }
+
+    [Fact]
+    public async Task GetAllAndGetById_ExistingOrder_ReturnUnifiedPurchaseOrderResponses()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var product = await CreateProductAsync(client);
+        var createdOrder = await CreatePurchaseOrderAsync(client, supplier.Id, product.Id);
+
+        var listResponse = await client.GetAsync("/api/purchase-orders");
+        var detailResponse = await client.GetAsync($"/api/purchase-orders/{createdOrder.Id}");
+
+        Assert.Equal(HttpStatusCode.OK, listResponse.StatusCode);
+        var listBody = await listResponse.Content
+            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<PurchaseOrderResponse>>>();
+        Assert.True(listBody!.Success);
+        var listedOrder = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<PurchaseOrderResponse>>(
+            listBody.Data));
+        Assert.Equal(createdOrder.Id, listedOrder.Id);
+
+        Assert.Equal(HttpStatusCode.OK, detailResponse.StatusCode);
+        var detailBody = await detailResponse.Content
+            .ReadFromJsonAsync<ApiResponse<PurchaseOrderResponse>>();
+        Assert.True(detailBody!.Success);
+        var detailedOrder = Assert.IsType<PurchaseOrderResponse>(detailBody.Data);
+        Assert.Equal(createdOrder.Id, detailedOrder.Id);
+        Assert.Equal(supplier.Name, detailedOrder.SupplierName);
+        Assert.Equal(product.Name, Assert.Single(detailedOrder.Items).ProductName);
+    }
+
+    [Fact]
+    public async Task Create_MissingItems_ReturnsUnifiedBadRequest()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+
+        var response = await client.PostAsJsonAsync(
+            "/api/purchase-orders",
+            new CreatePurchaseOrderRequest(supplier.Id, null));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Contains(nameof(CreatePurchaseOrderRequest.Items), body.Errors!.Keys);
+    }
+
+    [Fact]
+    public async Task GetById_MissingOrder_ReturnsUnifiedNotFound()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync($"/api/purchase-orders/{Guid.NewGuid()}");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Null(body.Errors);
+    }
+
+    private static async Task<PurchaseOrderResponse> CreatePurchaseOrderAsync(
+        HttpClient client,
+        Guid supplierId,
+        Guid productId)
+    {
+        var response = await client.PostAsJsonAsync(
+            "/api/purchase-orders",
+            new CreatePurchaseOrderRequest(
+                supplierId,
+                [new CreatePurchaseOrderItemRequest(productId, 2, 12.50m)]));
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<PurchaseOrderResponse>>();
+        return Assert.IsType<PurchaseOrderResponse>(body?.Data);
+    }
+
+    private static async Task<SupplierResponse> CreateSupplierAsync(HttpClient client)
+    {
+        var response = await client.PostAsJsonAsync(
+            "/api/suppliers",
+            new CreateSupplierRequest(
+                $"Supplier {Guid.NewGuid():N}",
+                null,
+                null,
+                null));
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<SupplierResponse>>();
+        return Assert.IsType<SupplierResponse>(body?.Data);
+    }
+
+    private static async Task<ProductResponse> CreateProductAsync(HttpClient client)
+    {
+        var category = await CreateCategoryAsync(client);
+        var unit = await CreateUnitAsync(client);
+        var response = await client.PostAsJsonAsync(
+            "/api/products",
+            new CreateProductRequest(
+                $"Product {Guid.NewGuid():N}",
+                $"SKU-{Guid.NewGuid():N}",
+                null,
+                10,
+                15,
+                category.Id,
+                unit.Id));
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<ProductResponse>>();
+        return Assert.IsType<ProductResponse>(body?.Data);
+    }
+
+    private static async Task<CategoryResponse> CreateCategoryAsync(HttpClient client)
+    {
+        var response = await client.PostAsJsonAsync(
+            "/api/categories",
+            new CreateCategoryRequest($"Category {Guid.NewGuid():N}", null));
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<CategoryResponse>>();
+        return Assert.IsType<CategoryResponse>(body?.Data);
+    }
+
+    private static async Task<UnitResponse> CreateUnitAsync(HttpClient client)
+    {
+        var response = await client.PostAsJsonAsync(
+            "/api/units",
+            new CreateUnitRequest($"Unit {Guid.NewGuid():N}", null));
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<UnitResponse>>();
+        return Assert.IsType<UnitResponse>(body?.Data);
+    }
+}
