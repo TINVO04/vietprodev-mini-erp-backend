@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
@@ -91,17 +92,78 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
         }
     }
 
-    private static AppDbContext CreateDbContext()
+    [PostgreSqlFact]
+    public async Task ConfirmAsync_InjectedFailure_RollsBackInventoryTransactionsAndOrderStatus()
+    {
+        var fixture = await SeedDraftOrderAsync();
+
+        try
+        {
+            await using (var confirmationDbContext = CreateDbContext(
+                new PurchaseOrderConfirmationFailureInterceptor()))
+            {
+                var service = new PurchaseOrderService(
+                    confirmationDbContext,
+                    NullLogger<PurchaseOrderService>.Instance);
+
+                var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    service.ConfirmAsync(fixture.PurchaseOrderId));
+
+                Assert.Equal(
+                    "Injected purchase order confirmation failure.",
+                    exception.Message);
+            }
+
+            await using var verificationDbContext = CreateDbContext();
+            var order = await verificationDbContext.PurchaseOrders
+                .AsNoTracking()
+                .SingleAsync(existingOrder =>
+                    existingOrder.Id == fixture.PurchaseOrderId);
+            var inventories = await verificationDbContext.Inventory
+                .AsNoTracking()
+                .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
+                .ToListAsync();
+            var transactionCount = await verificationDbContext.StockTransactions
+                .CountAsync(transaction =>
+                    transaction.ReferenceType == PurchaseOrderReferenceType &&
+                    transaction.ReferenceId == fixture.PurchaseOrderId);
+
+            Assert.Equal(PurchaseOrderStatus.Draft, order.Status);
+            Assert.Null(order.ConfirmedAtUtc);
+            Assert.Null(order.CancelledAtUtc);
+
+            var existingInventory = Assert.Single(inventories);
+            Assert.Equal(
+                fixture.ExistingInventoryProductId,
+                existingInventory.ProductId);
+            Assert.Equal(fixture.ExistingInventoryId, existingInventory.Id);
+            Assert.Equal(
+                fixture.ExistingInventoryInitialQuantity,
+                existingInventory.Quantity);
+            Assert.Equal(0, transactionCount);
+        }
+        finally
+        {
+            await CleanupAsync(fixture);
+        }
+    }
+
+    private static AppDbContext CreateDbContext(
+        SaveChangesInterceptor? interceptor = null)
     {
         var connectionString = Environment.GetEnvironmentVariable(
             ConnectionStringEnvironmentVariable)
             ?? throw new InvalidOperationException(
                 $"Environment variable '{ConnectionStringEnvironmentVariable}' is not configured.");
-        var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseNpgsql(connectionString)
-            .Options;
+        var optionsBuilder = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql(connectionString);
 
-        return new AppDbContext(options);
+        if (interceptor is not null)
+        {
+            optionsBuilder.AddInterceptors(interceptor);
+        }
+
+        return new AppDbContext(optionsBuilder.Options);
     }
 
     private static async Task<PurchaseOrderFixture> SeedDraftOrderAsync()
@@ -269,6 +331,28 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
     {
         public Guid[] ProductIds =>
             [NewInventoryProductId, ExistingInventoryProductId];
+    }
+
+    private sealed class PurchaseOrderConfirmationFailureInterceptor :
+        SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context?.ChangeTracker.Entries<StockTransaction>()
+                .Any(entry => entry.State == EntityState.Added) == true)
+            {
+                throw new InvalidOperationException(
+                    "Injected purchase order confirmation failure.");
+            }
+
+            return base.SavingChangesAsync(
+                eventData,
+                result,
+                cancellationToken);
+        }
     }
 
     private sealed class PostgreSqlFactAttribute : FactAttribute
