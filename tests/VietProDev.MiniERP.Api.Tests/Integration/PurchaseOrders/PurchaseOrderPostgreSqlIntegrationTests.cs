@@ -451,6 +451,37 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
     }
 
     [PostgreSqlFact]
+    public async Task ConfirmAsync_MultipleItems_UsesSingleBatchedProductLockCommand()
+    {
+        var fixture = await SeedDraftOrderAsync();
+        var commandInterceptor = new ProductLockCommandCountingInterceptor();
+
+        try
+        {
+            await using (var confirmationDbContext = CreateDbContext(commandInterceptor))
+            {
+                var service = new PurchaseOrderService(
+                    confirmationDbContext,
+                    NullLogger<PurchaseOrderService>.Instance);
+
+                var response = await service.ConfirmAsync(fixture.PurchaseOrderId);
+
+                Assert.Equal(PurchaseOrderStatus.Confirmed, response.Status);
+            }
+
+            Assert.Equal(1, commandInterceptor.BatchedProductLockCommandCount);
+            Assert.Equal(0, commandInterceptor.SingleProductLockCommandCount);
+            Assert.Equal(
+                fixture.ProductIds.Order().ToArray(),
+                commandInterceptor.LockedProductIds);
+        }
+        finally
+        {
+            await CleanupAsync(fixture);
+        }
+    }
+
+    [PostgreSqlFact]
     public async Task ConfirmAsync_ConcurrentRequests_ImportsInventoryOnlyOnce()
     {
         var fixture = await SeedDraftOrderAsync();
@@ -1108,6 +1139,43 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
             "SELECT id FROM purchase_orders",
             StringComparison.OrdinalIgnoreCase) &&
         commandText.Contains("FOR UPDATE", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class ProductLockCommandCountingInterceptor : DbCommandInterceptor
+    {
+        public int BatchedProductLockCommandCount { get; private set; }
+
+        public int SingleProductLockCommandCount { get; private set; }
+
+        public Guid[] LockedProductIds { get; private set; } = [];
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (IsBatchedProductLockCommand(command.CommandText))
+            {
+                BatchedProductLockCommandCount++;
+                LockedProductIds = command.Parameters
+                    .Cast<DbParameter>()
+                    .Select(parameter => parameter.Value)
+                    .OfType<Guid[]>()
+                    .Single()
+                    .ToArray();
+            }
+            else if (IsSingleProductLockCommand(command.CommandText))
+            {
+                SingleProductLockCommandCount++;
+            }
+
+            return base.NonQueryExecutingAsync(
+                command,
+                eventData,
+                result,
+                cancellationToken);
+        }
+    }
 
     private sealed class ProductDeactivationLockInterceptor : DbCommandInterceptor
     {
