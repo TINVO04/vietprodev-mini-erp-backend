@@ -31,6 +31,19 @@ public sealed class PurchaseOrderValidationTests
     }
 
     [Fact]
+    public async Task CreatePurchaseOrder_NullItem_IsInvalidWithoutThrowing()
+    {
+        var validator = new CreatePurchaseOrderRequestValidator();
+        IReadOnlyList<CreatePurchaseOrderItemRequest> items = [null!];
+        var request = new CreatePurchaseOrderRequest(Guid.NewGuid(), items);
+
+        var result = await validator.ValidateAsync(request);
+
+        Assert.Contains(result.Errors, error =>
+            error.PropertyName == $"{nameof(request.Items)}[0]");
+    }
+
+    [Fact]
     public async Task CreatePurchaseOrder_EmptyItems_IsInvalid()
     {
         var validator = new CreatePurchaseOrderRequestValidator();
