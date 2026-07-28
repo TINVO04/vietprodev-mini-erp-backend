@@ -94,6 +94,77 @@ public sealed class PurchaseOrderService(
         }
     }
 
+    public async Task<IReadOnlyList<PurchaseOrderResponse>> GetAllAsync(
+        CancellationToken cancellationToken = default)
+    {
+        return await dbContext.PurchaseOrders
+            .AsNoTracking()
+            .OrderByDescending(order => order.OrderedAtUtc)
+            .ThenByDescending(order => order.Id)
+            .Select(order => new PurchaseOrderResponse(
+                order.Id,
+                order.OrderNumber,
+                order.SupplierId,
+                order.Supplier.Name,
+                order.Status,
+                order.TotalAmount,
+                order.OrderedAtUtc,
+                order.ConfirmedAtUtc,
+                order.CancelledAtUtc,
+                order.CreatedAtUtc,
+                order.UpdatedAtUtc,
+                order.Items
+                    .OrderBy(item => item.Product.Name)
+                    .ThenBy(item => item.ProductId)
+                    .Select(item => new PurchaseOrderItemResponse(
+                        item.Id,
+                        item.ProductId,
+                        item.Product.Name,
+                        item.Product.Sku,
+                        item.Quantity,
+                        item.UnitPrice,
+                        item.LineTotal))
+                    .ToList()))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<PurchaseOrderResponse> GetByIdAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        var order = await dbContext.PurchaseOrders
+            .AsNoTracking()
+            .Where(order => order.Id == id)
+            .Select(order => new PurchaseOrderResponse(
+                order.Id,
+                order.OrderNumber,
+                order.SupplierId,
+                order.Supplier.Name,
+                order.Status,
+                order.TotalAmount,
+                order.OrderedAtUtc,
+                order.ConfirmedAtUtc,
+                order.CancelledAtUtc,
+                order.CreatedAtUtc,
+                order.UpdatedAtUtc,
+                order.Items
+                    .OrderBy(item => item.Product.Name)
+                    .ThenBy(item => item.ProductId)
+                    .Select(item => new PurchaseOrderItemResponse(
+                        item.Id,
+                        item.ProductId,
+                        item.Product.Name,
+                        item.Product.Sku,
+                        item.Quantity,
+                        item.UnitPrice,
+                        item.LineTotal))
+                    .ToList()))
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return order
+            ?? throw new NotFoundException($"Purchase order '{id}' was not found.");
+    }
+
     private async Task<Supplier> GetActiveSupplierAsync(
         Guid supplierId,
         CancellationToken cancellationToken)
