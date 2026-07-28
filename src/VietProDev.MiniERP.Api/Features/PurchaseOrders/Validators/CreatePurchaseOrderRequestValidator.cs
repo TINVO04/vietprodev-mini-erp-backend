@@ -25,6 +25,8 @@ public sealed class CreatePurchaseOrderRequestValidator
         When(request => request.Items is not null, () =>
         {
             RuleForEach(request => request.Items!)
+                .NotNull()
+                .WithMessage("Purchase order item is required.")
                 .SetValidator(new CreatePurchaseOrderItemRequestValidator());
 
             RuleFor(request => request.Items!)
@@ -34,6 +36,15 @@ public sealed class CreatePurchaseOrderRequestValidator
     }
 
     private static bool HaveUniqueProducts(
-        IReadOnlyList<CreatePurchaseOrderItemRequest> items) =>
-        items.Select(item => item.ProductId).Distinct().Count() == items.Count;
+        IReadOnlyList<CreatePurchaseOrderItemRequest> items)
+    {
+        var nonNullItems = items
+            .Where(item => item is not null)
+            .ToArray();
+
+        return nonNullItems
+            .Select(item => item.ProductId)
+            .Distinct()
+            .Count() == nonNullItems.Length;
+    }
 }
