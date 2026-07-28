@@ -94,6 +94,109 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
     }
 
     [PostgreSqlFact]
+    public async Task ConfirmAndCancelAsync_ConcurrentRequests_OnlyOneTransitionSucceeds()
+    {
+        var fixture = await SeedDraftOrderAsync();
+
+        try
+        {
+            await using var confirmationDbContext = CreateDbContext();
+            await using var cancellationDbContext = CreateDbContext();
+            var confirmationService = new PurchaseOrderService(
+                confirmationDbContext,
+                NullLogger<PurchaseOrderService>.Instance);
+            var cancellationService = new PurchaseOrderService(
+                cancellationDbContext,
+                NullLogger<PurchaseOrderService>.Instance);
+            var startSignal = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var confirmationTask = CaptureExceptionAsync(async () =>
+            {
+                await startSignal.Task;
+                await confirmationService.ConfirmAsync(fixture.PurchaseOrderId);
+            });
+            var cancellationTask = CaptureExceptionAsync(async () =>
+            {
+                await startSignal.Task;
+                await cancellationService.CancelAsync(fixture.PurchaseOrderId);
+            });
+
+            startSignal.SetResult();
+            var results = await Task.WhenAll(confirmationTask, cancellationTask);
+
+            Assert.Single(results, exception => exception is null);
+            Assert.Single(results, exception => exception is ConflictException);
+
+            await using var verificationDbContext = CreateDbContext();
+            var order = await verificationDbContext.PurchaseOrders
+                .AsNoTracking()
+                .SingleAsync(existingOrder =>
+                    existingOrder.Id == fixture.PurchaseOrderId);
+            var inventories = await verificationDbContext.Inventory
+                .AsNoTracking()
+                .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
+                .ToListAsync();
+            var transactions = await verificationDbContext.StockTransactions
+                .AsNoTracking()
+                .Where(transaction =>
+                    transaction.ReferenceType == PurchaseOrderReferenceType &&
+                    transaction.ReferenceId == fixture.PurchaseOrderId)
+                .ToListAsync();
+
+            if (results[0] is null)
+            {
+                Assert.Equal(PurchaseOrderStatus.Confirmed, order.Status);
+                Assert.NotNull(order.ConfirmedAtUtc);
+                Assert.Null(order.CancelledAtUtc);
+
+                Assert.Equal(2, inventories.Count);
+                Assert.Equal(
+                    fixture.NewInventoryQuantity,
+                    inventories.Single(inventory =>
+                        inventory.ProductId == fixture.NewInventoryProductId).Quantity);
+                var existingInventory = inventories.Single(inventory =>
+                    inventory.ProductId == fixture.ExistingInventoryProductId);
+                Assert.Equal(fixture.ExistingInventoryId, existingInventory.Id);
+                Assert.Equal(
+                    fixture.ExistingInventoryInitialQuantity +
+                    fixture.ExistingInventoryImportQuantity,
+                    existingInventory.Quantity);
+
+                Assert.Equal(2, transactions.Count);
+                Assert.Single(transactions, transaction =>
+                    transaction.ProductId == fixture.NewInventoryProductId &&
+                    transaction.Type == StockTransactionType.Import &&
+                    transaction.Quantity == fixture.NewInventoryQuantity);
+                Assert.Single(transactions, transaction =>
+                    transaction.ProductId == fixture.ExistingInventoryProductId &&
+                    transaction.Type == StockTransactionType.Import &&
+                    transaction.Quantity == fixture.ExistingInventoryImportQuantity);
+            }
+            else
+            {
+                Assert.Equal(PurchaseOrderStatus.Cancelled, order.Status);
+                Assert.Null(order.ConfirmedAtUtc);
+                Assert.NotNull(order.CancelledAtUtc);
+
+                var existingInventory = Assert.Single(inventories);
+                Assert.Equal(
+                    fixture.ExistingInventoryProductId,
+                    existingInventory.ProductId);
+                Assert.Equal(fixture.ExistingInventoryId, existingInventory.Id);
+                Assert.Equal(
+                    fixture.ExistingInventoryInitialQuantity,
+                    existingInventory.Quantity);
+                Assert.Empty(transactions);
+            }
+        }
+        finally
+        {
+            await CleanupAsync(fixture);
+        }
+    }
+
+    [PostgreSqlFact]
     public async Task ConfirmAsync_ConcurrentRequests_ImportsInventoryOnlyOnce()
     {
         var fixture = await SeedDraftOrderAsync();
