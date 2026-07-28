@@ -1,0 +1,85 @@
+using Microsoft.AspNetCore.Mvc;
+using VietProDev.MiniERP.Api.Common.Responses;
+using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
+
+namespace VietProDev.MiniERP.Api.Features.PurchaseOrders;
+
+[ApiController]
+[Route("api/purchase-orders")]
+public sealed class PurchaseOrdersController(IPurchaseOrderService purchaseOrderService) : ControllerBase
+{
+    [HttpPost]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseOrderResponse>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<PurchaseOrderResponse>>> Create(
+        [FromBody] CreatePurchaseOrderRequest request,
+        CancellationToken cancellationToken)
+    {
+        var purchaseOrder = await purchaseOrderService.CreateAsync(request, cancellationToken);
+        var response = ApiResponse<PurchaseOrderResponse>.SuccessResult(
+            purchaseOrder,
+            "Purchase order created successfully.");
+
+        return CreatedAtAction(nameof(GetById), new { id = purchaseOrder.Id }, response);
+    }
+
+    [HttpGet]
+    [ProducesResponseType(
+        typeof(ApiResponse<IReadOnlyList<PurchaseOrderResponse>>),
+        StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<PurchaseOrderResponse>>>> GetAll(
+        CancellationToken cancellationToken)
+    {
+        var purchaseOrders = await purchaseOrderService.GetAllAsync(cancellationToken);
+
+        return Ok(ApiResponse<IReadOnlyList<PurchaseOrderResponse>>.SuccessResult(
+            purchaseOrders,
+            "Purchase orders retrieved successfully."));
+    }
+
+    [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseOrderResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ApiResponse<PurchaseOrderResponse>>> GetById(
+        [FromRoute] Guid id,
+        CancellationToken cancellationToken)
+    {
+        var purchaseOrder = await purchaseOrderService.GetByIdAsync(id, cancellationToken);
+
+        return Ok(ApiResponse<PurchaseOrderResponse>.SuccessResult(
+            purchaseOrder,
+            "Purchase order retrieved successfully."));
+    }
+
+    [HttpPost("{id:guid}/confirm")]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseOrderResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<PurchaseOrderResponse>>> Confirm(
+        [FromRoute] Guid id,
+        CancellationToken cancellationToken)
+    {
+        var purchaseOrder = await purchaseOrderService.ConfirmAsync(id, cancellationToken);
+
+        return Ok(ApiResponse<PurchaseOrderResponse>.SuccessResult(
+            purchaseOrder,
+            "Purchase order confirmed successfully."));
+    }
+
+    [HttpPost("{id:guid}/cancel")]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseOrderResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<PurchaseOrderResponse>>> Cancel(
+        [FromRoute] Guid id,
+        CancellationToken cancellationToken)
+    {
+        var purchaseOrder = await purchaseOrderService.CancelAsync(id, cancellationToken);
+
+        return Ok(ApiResponse<PurchaseOrderResponse>.SuccessResult(
+            purchaseOrder,
+            "Purchase order cancelled successfully."));
+    }
+}
