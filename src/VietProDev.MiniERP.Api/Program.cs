@@ -1,7 +1,10 @@
+using System.Text;
 using FluentValidation;
-using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 using VietProDev.MiniERP.Api.Common.Middleware;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Common.Validation;
@@ -21,10 +24,25 @@ var databaseConnectionString = builder.Configuration.GetConnectionString("Defaul
     ?? throw new InvalidOperationException(
         "Connection string 'DefaultConnection' is not configured. Use .NET User Secrets or an environment variable.");
 
+var jwtSection = builder.Configuration.GetSection(JwtOptions.SectionName);
+var jwtOptions = jwtSection.Get<JwtOptions>()
+    ?? throw new InvalidOperationException(
+        $"Configuration section '{JwtOptions.SectionName}' is not configured.");
+ValidateJwtOptions(jwtOptions);
+
+builder.Services.AddOptions<JwtOptions>()
+    .Bind(jwtSection)
+    .Validate(options => !string.IsNullOrWhiteSpace(options.Issuer), "JWT issuer is required.")
+    .Validate(options => !string.IsNullOrWhiteSpace(options.Audience), "JWT audience is required.")
+    .Validate(options => options.SigningKey.Length >= 32, "JWT signing key must contain at least 32 characters.")
+    .Validate(options => options.ExpirationMinutes > 0, "JWT expiration must be greater than zero minutes.")
+    .ValidateOnStart();
+
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(databaseConnectionString));
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
+builder.Services.AddSingleton<ITokenService, JwtTokenService>();
 builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<ICustomerService, CustomerService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
@@ -57,6 +75,23 @@ builder.Services
             return new BadRequestObjectResult(response);
         };
     });
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwtOptions.Issuer,
+            ValidateAudience = true,
+            ValidAudience = jwtOptions.Audience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(
+                Encoding.UTF8.GetBytes(jwtOptions.SigningKey)),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.Zero
+        };
+    });
 builder.Services.AddAuthorization();
 builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 builder.Services.AddEndpointsApiExplorer();
@@ -72,10 +107,36 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseMiddleware<GlobalExceptionMiddleware>();
+app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
 
 app.Run();
+
+static void ValidateJwtOptions(JwtOptions options)
+{
+    if (string.IsNullOrWhiteSpace(options.Issuer))
+    {
+        throw new InvalidOperationException("JWT issuer is not configured.");
+    }
+
+    if (string.IsNullOrWhiteSpace(options.Audience))
+    {
+        throw new InvalidOperationException("JWT audience is not configured.");
+    }
+
+    if (string.IsNullOrWhiteSpace(options.SigningKey) || options.SigningKey.Length < 32)
+    {
+        throw new InvalidOperationException(
+            "JWT signing key must be configured with at least 32 characters.");
+    }
+
+    if (options.ExpirationMinutes <= 0)
+    {
+        throw new InvalidOperationException(
+            "JWT expiration must be configured with a value greater than zero minutes.");
+    }
+}
 
 public partial class Program;
