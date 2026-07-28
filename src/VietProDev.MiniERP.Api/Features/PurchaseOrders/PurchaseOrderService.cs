@@ -15,6 +15,8 @@ public sealed class PurchaseOrderService(
     ILogger<PurchaseOrderService> logger)
 {
     private const decimal MaximumMoney = 9_999_999_999_999_999.99m;
+    private const decimal MaximumInventoryQuantity = 999_999_999_999_999.999m;
+    private const string PurchaseOrderReferenceType = "PURCHASE_ORDER";
 
     public async Task<PurchaseOrderResponse> CreateAsync(
         CreatePurchaseOrderRequest request,
@@ -165,6 +167,84 @@ public sealed class PurchaseOrderService(
             ?? throw new NotFoundException($"Purchase order '{id}' was not found.");
     }
 
+    public async Task<PurchaseOrderResponse> ConfirmAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+
+        try
+        {
+            await LockPurchaseOrderAsync(id, cancellationToken);
+            var order = await dbContext.PurchaseOrders
+                .Include(purchaseOrder => purchaseOrder.Supplier)
+                .Include(purchaseOrder => purchaseOrder.Items)
+                .SingleOrDefaultAsync(purchaseOrder => purchaseOrder.Id == id, cancellationToken)
+                ?? throw new NotFoundException($"Purchase order '{id}' was not found.");
+
+            EnsureOrderCanBeConfirmed(order);
+
+            var productIds = order.Items
+                .Select(item => item.ProductId)
+                .Distinct()
+                .Order()
+                .ToArray();
+            await LockProductsAsync(productIds, cancellationToken);
+            var products = await dbContext.Products
+                .AsNoTracking()
+                .Where(product => productIds.Contains(product.Id) && product.IsActive)
+                .OrderBy(product => product.Id)
+                .ToListAsync(cancellationToken);
+            EnsureAllProductsWereFound(productIds, products);
+
+            var now = DateTimeOffset.UtcNow;
+            foreach (var item in order.Items.OrderBy(item => item.ProductId))
+            {
+                await ImportInventoryAsync(item.ProductId, item.Quantity, now, cancellationToken);
+                dbContext.StockTransactions.Add(new StockTransaction
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = item.ProductId,
+                    Type = StockTransactionType.Import,
+                    Quantity = item.Quantity,
+                    Reason = $"Purchase order {order.OrderNumber} confirmed.",
+                    ReferenceType = PurchaseOrderReferenceType,
+                    ReferenceId = order.Id,
+                    CreatedAtUtc = now
+                });
+            }
+
+            order.Status = PurchaseOrderStatus.Confirmed;
+            order.ConfirmedAtUtc = now;
+            order.UpdatedAtUtc = now;
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            logger.LogInformation(
+                "Purchase order {PurchaseOrderId} with number {OrderNumber} was confirmed.",
+                order.Id,
+                order.OrderNumber);
+
+            return MapToResponse(
+                order,
+                order.Supplier,
+                products.ToDictionary(product => product.Id));
+        }
+        catch
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+
+            throw;
+        }
+    }
+
     private async Task<Supplier> GetActiveSupplierAsync(
         Guid supplierId,
         CancellationToken cancellationToken)
@@ -267,11 +347,106 @@ public sealed class PurchaseOrderService(
         }
     }
 
+    private static void EnsureOrderCanBeConfirmed(PurchaseOrder order)
+    {
+        if (order.Status != PurchaseOrderStatus.Draft)
+        {
+            throw new ConflictException(
+                $"Purchase order '{order.Id}' cannot be confirmed from status '{order.Status}'.");
+        }
+    }
+
+    private async Task ImportInventoryAsync(
+        Guid productId,
+        decimal quantity,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (dbContext.Database.IsRelational())
+        {
+            var inventoryId = Guid.NewGuid();
+            var affectedRows = await dbContext.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                INSERT INTO inventory (id, product_id, quantity, updated_at_utc)
+                VALUES ({inventoryId}, {productId}, {quantity}, {now})
+                ON CONFLICT (product_id)
+                DO UPDATE SET
+                    quantity = inventory.quantity + EXCLUDED.quantity,
+                    updated_at_utc = EXCLUDED.updated_at_utc
+                WHERE inventory.quantity <= {MaximumInventoryQuantity} - EXCLUDED.quantity;
+                """,
+                cancellationToken);
+
+            if (affectedRows == 0)
+            {
+                throw CreateInventoryCapacityException(productId);
+            }
+
+            return;
+        }
+
+        var inventory = await dbContext.Inventory
+            .SingleOrDefaultAsync(item => item.ProductId == productId, cancellationToken);
+        if (inventory is null)
+        {
+            dbContext.Inventory.Add(new Data.Entities.Inventory
+            {
+                Id = Guid.NewGuid(),
+                ProductId = productId,
+                Quantity = quantity,
+                UpdatedAtUtc = now
+            });
+            return;
+        }
+
+        if (inventory.Quantity > MaximumInventoryQuantity - quantity)
+        {
+            throw CreateInventoryCapacityException(productId);
+        }
+
+        inventory.Quantity = checked(inventory.Quantity + quantity);
+        inventory.UpdatedAtUtc = now;
+    }
+
+    private async Task LockPurchaseOrderAsync(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM purchase_orders WHERE id = {id} FOR UPDATE",
+            cancellationToken);
+    }
+
+    private async Task LockProductsAsync(
+        IReadOnlyList<Guid> productIds,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        foreach (var productId in productIds)
+        {
+            await dbContext.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT id FROM products WHERE id = {productId} FOR UPDATE",
+                cancellationToken);
+        }
+    }
+
     private async Task<IDbContextTransaction?> BeginTransactionIfRelationalAsync(
         CancellationToken cancellationToken) =>
         dbContext.Database.IsRelational()
             ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
             : null;
+
+    private static ConflictException CreateInventoryCapacityException(Guid productId) =>
+        new($"Inventory capacity would be exceeded for product '{productId}'.");
 
     private async Task SaveChangesHandlingOrderNumberConflictAsync(
         CancellationToken cancellationToken)
