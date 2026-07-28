@@ -386,6 +386,77 @@ public sealed class PurchaseOrderServiceTests
     }
 
     [Fact]
+    public async Task CancelAsync_DraftOrder_CancelsWithoutChangingInventoryOrTransactions()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var order = CreateOrder(supplier, product, DateTimeOffset.UtcNow);
+        dbContext.PurchaseOrders.Add(order);
+        dbContext.Inventory.Add(new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Quantity = 5,
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+        var updatedAtUtcBeforeCancellation = order.UpdatedAtUtc;
+        var service = CreateService(dbContext);
+
+        var result = await service.CancelAsync(order.Id);
+
+        Assert.Equal(PurchaseOrderStatus.Cancelled, result.Status);
+        Assert.NotNull(result.CancelledAtUtc);
+        Assert.Null(result.ConfirmedAtUtc);
+        Assert.True(result.UpdatedAtUtc >= updatedAtUtcBeforeCancellation);
+        Assert.Equal(5, (await dbContext.Inventory.SingleAsync()).Quantity);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CancelAsync_MissingOrder_ThrowsNotFoundException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+
+        var exception = await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.CancelAsync(Guid.NewGuid()));
+
+        Assert.StartsWith("Purchase order", exception.Message);
+    }
+
+    [Theory]
+    [InlineData(PurchaseOrderStatus.Confirmed)]
+    [InlineData(PurchaseOrderStatus.Cancelled)]
+    public async Task CancelAsync_NonDraftOrder_ThrowsConflictWithoutChangingInventory(
+        PurchaseOrderStatus status)
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var order = CreateOrder(supplier, product, DateTimeOffset.UtcNow);
+        order.Status = status;
+        dbContext.PurchaseOrders.Add(order);
+        dbContext.Inventory.Add(new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Quantity = 5,
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<ConflictException>(() => service.CancelAsync(order.Id));
+
+        Assert.Equal(status, order.Status);
+        Assert.Null(order.CancelledAtUtc);
+        Assert.Equal(5, (await dbContext.Inventory.SingleAsync()).Quantity);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
     public async Task CreateAsync_FractionalLineTotal_RoundsToTwoDecimalPlacesAwayFromZero()
     {
         await using var dbContext = TestDbContextFactory.Create();
