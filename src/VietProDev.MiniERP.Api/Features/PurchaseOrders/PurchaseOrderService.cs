@@ -12,7 +12,7 @@ namespace VietProDev.MiniERP.Api.Features.PurchaseOrders;
 
 public sealed class PurchaseOrderService(
     AppDbContext dbContext,
-    ILogger<PurchaseOrderService> logger)
+    ILogger<PurchaseOrderService> logger) : IPurchaseOrderService
 {
     private const decimal MaximumMoney = 9_999_999_999_999_999.99m;
     private const decimal MaximumInventoryQuantity = 999_999_999_999_999.999m;
