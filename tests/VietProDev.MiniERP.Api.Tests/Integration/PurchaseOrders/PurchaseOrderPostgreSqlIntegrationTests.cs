@@ -5,6 +5,8 @@ using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.PurchaseOrders;
+using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
+using VietProDev.MiniERP.Api.Features.Suppliers;
 
 namespace VietProDev.MiniERP.Api.Tests.Integration.PurchaseOrders;
 
@@ -193,6 +195,90 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
         finally
         {
             await CleanupAsync(fixture);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task CreateAndDeactivateSupplierAsync_ConcurrentRequests_OnlyOneOperationSucceeds()
+    {
+        var fixture = await SeedSupplierRaceFixtureAsync();
+
+        try
+        {
+            await using var creationDbContext = CreateDbContext();
+            await using var deactivationDbContext = CreateDbContext();
+            var purchaseOrderService = new PurchaseOrderService(
+                creationDbContext,
+                NullLogger<PurchaseOrderService>.Instance);
+            var supplierService = new SupplierService(
+                deactivationDbContext,
+                NullLogger<SupplierService>.Instance);
+            var request = new CreatePurchaseOrderRequest(
+                fixture.SupplierId,
+                [
+                    new CreatePurchaseOrderItemRequest(
+                        fixture.ProductId,
+                        fixture.Quantity,
+                        fixture.UnitPrice)
+                ]);
+            var startSignal = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var creationTask = CaptureExceptionAsync(async () =>
+            {
+                await startSignal.Task;
+                await purchaseOrderService.CreateAsync(request);
+            });
+            var deactivationTask = CaptureExceptionAsync(async () =>
+            {
+                await startSignal.Task;
+                await supplierService.DeleteAsync(fixture.SupplierId);
+            });
+
+            startSignal.SetResult();
+            var results = await Task.WhenAll(creationTask, deactivationTask);
+
+            Assert.Single(results, exception => exception is null);
+
+            await using var verificationDbContext = CreateDbContext();
+            var supplier = await verificationDbContext.Suppliers
+                .AsNoTracking()
+                .SingleAsync(existingSupplier =>
+                    existingSupplier.Id == fixture.SupplierId);
+            var orders = await verificationDbContext.PurchaseOrders
+                .AsNoTracking()
+                .Include(order => order.Items)
+                .Where(order => order.SupplierId == fixture.SupplierId)
+                .ToListAsync();
+
+            if (results[0] is null)
+            {
+                Assert.IsType<ConflictException>(results[1]);
+                Assert.True(supplier.IsActive);
+
+                var order = Assert.Single(orders);
+                Assert.Equal(PurchaseOrderStatus.Draft, order.Status);
+                Assert.Equal(fixture.Quantity * fixture.UnitPrice, order.TotalAmount);
+                Assert.Null(order.ConfirmedAtUtc);
+                Assert.Null(order.CancelledAtUtc);
+
+                var item = Assert.Single(order.Items);
+                Assert.Equal(fixture.ProductId, item.ProductId);
+                Assert.Equal(fixture.Quantity, item.Quantity);
+                Assert.Equal(fixture.UnitPrice, item.UnitPrice);
+                Assert.Equal(fixture.Quantity * fixture.UnitPrice, item.LineTotal);
+            }
+            else
+            {
+                Assert.IsType<NotFoundException>(results[0]);
+                Assert.Null(results[1]);
+                Assert.False(supplier.IsActive);
+                Assert.Empty(orders);
+            }
+        }
+        finally
+        {
+            await CleanupSupplierRaceFixtureAsync(fixture);
         }
     }
 
@@ -456,6 +542,56 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
             3.500m);
     }
 
+    private static async Task<SupplierRaceFixture> SeedSupplierRaceFixtureAsync()
+    {
+        await using var dbContext = CreateDbContext();
+        await dbContext.Database.MigrateAsync();
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        var category = new Category
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Supplier race category {suffix}",
+            IsActive = true
+        };
+        var unit = new Unit
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Supplier race unit {suffix}",
+            Symbol = "srit",
+            IsActive = true
+        };
+        var supplier = new Supplier
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Supplier race supplier {suffix}",
+            IsActive = true,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+        var product = CreateProduct(
+            category.Id,
+            unit.Id,
+            suffix,
+            "supplier-race",
+            now);
+
+        dbContext.Categories.Add(category);
+        dbContext.Units.Add(unit);
+        dbContext.Suppliers.Add(supplier);
+        dbContext.Products.Add(product);
+        await dbContext.SaveChangesAsync();
+
+        return new SupplierRaceFixture(
+            supplier.Id,
+            category.Id,
+            unit.Id,
+            product.Id,
+            2.500m,
+            15.00m);
+    }
+
     private static Product CreateProduct(
         Guid categoryId,
         Guid unitId,
@@ -507,6 +643,53 @@ public sealed class PurchaseOrderPostgreSqlIntegrationTests
             .Where(unit => unit.Id == fixture.UnitId)
             .ExecuteDeleteAsync();
     }
+
+    private static async Task CleanupSupplierRaceFixtureAsync(
+        SupplierRaceFixture fixture)
+    {
+        await using var dbContext = CreateDbContext();
+
+        var purchaseOrderIds = await dbContext.PurchaseOrders
+            .Where(order => order.SupplierId == fixture.SupplierId)
+            .Select(order => order.Id)
+            .ToArrayAsync();
+
+        await dbContext.StockTransactions
+            .Where(transaction =>
+                transaction.ReferenceType == PurchaseOrderReferenceType &&
+                transaction.ReferenceId.HasValue &&
+                purchaseOrderIds.Contains(transaction.ReferenceId.Value))
+            .ExecuteDeleteAsync();
+        await dbContext.PurchaseOrderItems
+            .Where(item => purchaseOrderIds.Contains(item.PurchaseOrderId))
+            .ExecuteDeleteAsync();
+        await dbContext.PurchaseOrders
+            .Where(order => purchaseOrderIds.Contains(order.Id))
+            .ExecuteDeleteAsync();
+        await dbContext.Inventory
+            .Where(inventory => inventory.ProductId == fixture.ProductId)
+            .ExecuteDeleteAsync();
+        await dbContext.Products
+            .Where(product => product.Id == fixture.ProductId)
+            .ExecuteDeleteAsync();
+        await dbContext.Suppliers
+            .Where(supplier => supplier.Id == fixture.SupplierId)
+            .ExecuteDeleteAsync();
+        await dbContext.Categories
+            .Where(category => category.Id == fixture.CategoryId)
+            .ExecuteDeleteAsync();
+        await dbContext.Units
+            .Where(unit => unit.Id == fixture.UnitId)
+            .ExecuteDeleteAsync();
+    }
+
+    private sealed record SupplierRaceFixture(
+        Guid SupplierId,
+        Guid CategoryId,
+        Guid UnitId,
+        Guid ProductId,
+        decimal Quantity,
+        decimal UnitPrice);
 
     private sealed record PurchaseOrderFixture(
         Guid PurchaseOrderId,
