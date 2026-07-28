@@ -264,6 +264,128 @@ public sealed class PurchaseOrderServiceTests
     }
 
     [Fact]
+    public async Task ConfirmAsync_DraftOrder_ImportsInventoryAndCreatesReferencedTransaction()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var order = CreateOrder(supplier, product, DateTimeOffset.UtcNow);
+        dbContext.PurchaseOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var result = await service.ConfirmAsync(order.Id);
+
+        Assert.Equal(PurchaseOrderStatus.Confirmed, result.Status);
+        Assert.NotNull(result.ConfirmedAtUtc);
+        Assert.Equal(2, (await dbContext.Inventory.SingleAsync()).Quantity);
+        var transaction = await dbContext.StockTransactions.SingleAsync();
+        Assert.Equal(StockTransactionType.Import, transaction.Type);
+        Assert.Equal(2, transaction.Quantity);
+        Assert.Equal("PURCHASE_ORDER", transaction.ReferenceType);
+        Assert.Equal(order.Id, transaction.ReferenceId);
+        Assert.Contains(order.OrderNumber, transaction.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_OrderWithExistingInventory_AddsQuantity()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var order = CreateOrder(supplier, product, DateTimeOffset.UtcNow);
+        dbContext.PurchaseOrders.Add(order);
+        dbContext.Inventory.Add(new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Quantity = 5,
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await service.ConfirmAsync(order.Id);
+
+        Assert.Equal(7, (await dbContext.Inventory.SingleAsync()).Quantity);
+    }
+
+    [Theory]
+    [InlineData(PurchaseOrderStatus.Confirmed)]
+    [InlineData(PurchaseOrderStatus.Cancelled)]
+    public async Task ConfirmAsync_NonDraftOrder_ThrowsConflictWithoutChangingInventory(
+        PurchaseOrderStatus status)
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var order = CreateOrder(supplier, product, DateTimeOffset.UtcNow);
+        order.Status = status;
+        dbContext.PurchaseOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<ConflictException>(() => service.ConfirmAsync(order.Id));
+
+        Assert.Empty(await dbContext.Inventory.ToListAsync());
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_MissingOrder_ThrowsNotFoundException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.ConfirmAsync(Guid.NewGuid()));
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_InactiveProduct_ThrowsNotFoundWithoutChangingInventory()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var order = CreateOrder(supplier, product, DateTimeOffset.UtcNow);
+        dbContext.PurchaseOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        product.IsActive = false;
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<NotFoundException>(() => service.ConfirmAsync(order.Id));
+
+        Assert.Equal(PurchaseOrderStatus.Draft, order.Status);
+        Assert.Empty(await dbContext.Inventory.ToListAsync());
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_InventoryCapacityExceeded_ThrowsConflictWithoutTransaction()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var order = CreateOrder(supplier, product, DateTimeOffset.UtcNow);
+        dbContext.PurchaseOrders.Add(order);
+        dbContext.Inventory.Add(new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Quantity = 999_999_999_999_999m,
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<ConflictException>(() => service.ConfirmAsync(order.Id));
+
+        Assert.Equal(PurchaseOrderStatus.Draft, order.Status);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
     public async Task CreateAsync_FractionalLineTotal_RoundsToTwoDecimalPlacesAwayFromZero()
     {
         await using var dbContext = TestDbContextFactory.Create();
