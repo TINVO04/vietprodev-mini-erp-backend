@@ -621,6 +621,141 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
         }
     }
 
+    [PostgreSqlFact]
+    public async Task CreateAsync_ConcurrentRequests_GeneratesUniqueOrderNumbers()
+    {
+        const int requestCount = 6;
+        var fixture = await SeedConcurrentCreationFixtureAsync(requestCount);
+        using var timeoutCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        try
+        {
+            var startSignal = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var creationTasks = fixture.Entries
+                .Select(async entry =>
+                {
+                    await startSignal.Task.WaitAsync(timeoutCancellation.Token);
+                    await using var creationDbContext = CreateDbContext();
+                    var service = new SalesOrderService(
+                        creationDbContext,
+                        NullLogger<SalesOrderService>.Instance);
+
+                    return await service.CreateAsync(
+                        new CreateSalesOrderRequest(
+                            entry.CustomerId,
+                            [new CreateSalesOrderItemRequest(
+                                entry.ProductId,
+                                entry.Quantity)]),
+                        timeoutCancellation.Token);
+                })
+                .ToArray();
+
+            startSignal.SetResult();
+            var responses = await Task.WhenAll(creationTasks);
+
+            Assert.Equal(requestCount, responses.Length);
+            Assert.Equal(
+                requestCount,
+                responses.Select(response => response.Id).Distinct().Count());
+            Assert.Equal(
+                requestCount,
+                responses.Select(response => response.OrderNumber).Distinct().Count());
+
+            Assert.All(responses, response =>
+            {
+                Assert.Equal(SalesOrderStatus.Draft, response.Status);
+                Assert.Equal(PaymentStatus.Unpaid, response.PaymentStatus);
+                Assert.Null(response.ConfirmedAtUtc);
+                Assert.Null(response.CancelledAtUtc);
+                AssertSalesOrderNumberFormat(response.OrderNumber);
+            });
+
+            await using var verificationDbContext = CreateDbContext();
+            var orders = await verificationDbContext.SalesOrders
+                .AsNoTracking()
+                .Include(order => order.Items)
+                .Where(order => fixture.CustomerIds.Contains(order.CustomerId))
+                .ToListAsync(timeoutCancellation.Token);
+            var inventories = await verificationDbContext.Inventory
+                .AsNoTracking()
+                .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
+                .ToListAsync(timeoutCancellation.Token);
+            var transactionCount = await verificationDbContext.StockTransactions
+                .CountAsync(
+                    transaction => fixture.ProductIds.Contains(transaction.ProductId),
+                    timeoutCancellation.Token);
+
+            Assert.Equal(requestCount, orders.Count);
+            Assert.Equal(
+                requestCount,
+                orders.Select(order => order.OrderNumber).Distinct().Count());
+            Assert.Equal(
+                responses.Select(response => response.Id).Order().ToArray(),
+                orders.Select(order => order.Id).Order().ToArray());
+            Assert.All(orders, order =>
+            {
+                Assert.Equal(SalesOrderStatus.Draft, order.Status);
+                Assert.Equal(PaymentStatus.Unpaid, order.PaymentStatus);
+                Assert.Null(order.ConfirmedAtUtc);
+                Assert.Null(order.CancelledAtUtc);
+                AssertSalesOrderNumberFormat(order.OrderNumber);
+                Assert.Single(order.Items);
+            });
+            Assert.Equal(requestCount, inventories.Count);
+            Assert.All(inventories, inventory =>
+                Assert.Equal(fixture.InitialInventoryQuantity, inventory.Quantity));
+            Assert.Equal(0, transactionCount);
+            Assert.True(await HasUniqueSalesOrderNumberIndexAsync(
+                verificationDbContext,
+                timeoutCancellation.Token));
+
+            // CreateOrderNumber is private and GUID-backed, so the public CreateAsync
+            // path cannot deterministically force a collision without adding a
+            // production seam. This test instead proves concurrent generation,
+            // persisted uniqueness, and the PostgreSQL unique-index safeguard.
+        }
+        finally
+        {
+            await CleanupConcurrentCreationFixtureAsync(fixture);
+        }
+    }
+
+    private static void AssertSalesOrderNumberFormat(string orderNumber)
+    {
+        Assert.Equal(44, orderNumber.Length);
+        Assert.StartsWith("SO-", orderNumber, StringComparison.Ordinal);
+        Assert.Equal('-', orderNumber[11]);
+        Assert.All(orderNumber[3..11], character =>
+            Assert.True(char.IsAsciiDigit(character)));
+        Assert.True(Guid.TryParseExact(orderNumber[12..], "N", out _));
+    }
+
+    private static async Task<bool> HasUniqueSalesOrderNumberIndexAsync(
+        AppDbContext dbContext,
+        CancellationToken cancellationToken)
+    {
+        var connection = dbContext.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.OpenAsync(cancellationToken);
+        }
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_indexes
+                WHERE schemaname = current_schema()
+                  AND tablename = 'sales_orders'
+                  AND indexname = 'ux_sales_orders_order_number'
+                  AND indexdef ILIKE 'CREATE UNIQUE INDEX%'
+            );
+            """;
+
+        return Convert.ToBoolean(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
     private static async Task<Exception?> CaptureExceptionAsync(Func<Task> action)
     {
         try
@@ -818,6 +953,78 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
             product.Id,
             2.500m,
             product.SellingPrice);
+    }
+
+    private static async Task<ConcurrentCreationFixture> SeedConcurrentCreationFixtureAsync(
+        int requestCount)
+    {
+        await using var dbContext = CreateDbContext();
+        await dbContext.Database.MigrateAsync();
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        var category = new Category
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Concurrent sales order number category {suffix}",
+            IsActive = true
+        };
+        var unit = new Unit
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Concurrent sales order number unit {suffix}",
+            Symbol = "cson",
+            IsActive = true
+        };
+        var entries = Enumerable.Range(0, requestCount)
+            .Select(index =>
+            {
+                var customer = new Customer
+                {
+                    Id = Guid.NewGuid(),
+                    Name = $"Concurrent sales order number customer {index} {suffix}",
+                    IsActive = true,
+                    CreatedAtUtc = now,
+                    UpdatedAtUtc = now
+                };
+                var product = CreateProduct(
+                    category.Id,
+                    unit.Id,
+                    suffix,
+                    $"concurrent-{index}",
+                    now,
+                    sellingPrice: 10.00m + index);
+                var inventory = new Inventory
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = product.Id,
+                    Quantity = 100.000m,
+                    UpdatedAtUtc = now
+                };
+
+                return new ConcurrentCreationEntry(
+                    customer,
+                    product,
+                    inventory,
+                    1.000m + index);
+            })
+            .ToArray();
+
+        dbContext.Categories.Add(category);
+        dbContext.Units.Add(unit);
+        dbContext.Customers.AddRange(entries.Select(entry => entry.Customer));
+        dbContext.Products.AddRange(entries.Select(entry => entry.Product));
+        dbContext.Inventory.AddRange(entries.Select(entry => entry.Inventory));
+        await dbContext.SaveChangesAsync();
+
+        return new ConcurrentCreationFixture(
+            category.Id,
+            unit.Id,
+            100.000m,
+            entries.Select(entry => new ConcurrentCreationRequestEntry(
+                entry.Customer.Id,
+                entry.Product.Id,
+                entry.Quantity)).ToArray());
     }
 
     private static async Task<OverlappingOrdersFixture> SeedOverlappingOrdersAsync()
@@ -1050,6 +1257,45 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
             .ExecuteDeleteAsync();
     }
 
+    private static async Task CleanupConcurrentCreationFixtureAsync(
+        ConcurrentCreationFixture fixture)
+    {
+        await using var dbContext = CreateDbContext();
+
+        var salesOrderIds = await dbContext.SalesOrders
+            .Where(order => fixture.CustomerIds.Contains(order.CustomerId))
+            .Select(order => order.Id)
+            .ToArrayAsync();
+
+        await dbContext.StockTransactions
+            .Where(transaction =>
+                transaction.ReferenceType == SalesOrderReferenceType &&
+                transaction.ReferenceId.HasValue &&
+                salesOrderIds.Contains(transaction.ReferenceId.Value))
+            .ExecuteDeleteAsync();
+        await dbContext.SalesOrderItems
+            .Where(item => salesOrderIds.Contains(item.SalesOrderId))
+            .ExecuteDeleteAsync();
+        await dbContext.SalesOrders
+            .Where(order => salesOrderIds.Contains(order.Id))
+            .ExecuteDeleteAsync();
+        await dbContext.Inventory
+            .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
+            .ExecuteDeleteAsync();
+        await dbContext.Products
+            .Where(product => fixture.ProductIds.Contains(product.Id))
+            .ExecuteDeleteAsync();
+        await dbContext.Customers
+            .Where(customer => fixture.CustomerIds.Contains(customer.Id))
+            .ExecuteDeleteAsync();
+        await dbContext.Categories
+            .Where(category => category.Id == fixture.CategoryId)
+            .ExecuteDeleteAsync();
+        await dbContext.Units
+            .Where(unit => unit.Id == fixture.UnitId)
+            .ExecuteDeleteAsync();
+    }
+
     private static async Task CleanupCustomerRaceFixtureAsync(
         CustomerRaceFixture fixture)
     {
@@ -1087,6 +1333,30 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
         await dbContext.Units
             .Where(unit => unit.Id == fixture.UnitId)
             .ExecuteDeleteAsync();
+    }
+
+    private sealed record ConcurrentCreationEntry(
+        Customer Customer,
+        Product Product,
+        Inventory Inventory,
+        decimal Quantity);
+
+    private sealed record ConcurrentCreationRequestEntry(
+        Guid CustomerId,
+        Guid ProductId,
+        decimal Quantity);
+
+    private sealed record ConcurrentCreationFixture(
+        Guid CategoryId,
+        Guid UnitId,
+        decimal InitialInventoryQuantity,
+        ConcurrentCreationRequestEntry[] Entries)
+    {
+        public Guid[] CustomerIds =>
+            Entries.Select(entry => entry.CustomerId).ToArray();
+
+        public Guid[] ProductIds =>
+            Entries.Select(entry => entry.ProductId).ToArray();
     }
 
     private sealed record OverlappingOrdersFixture(
