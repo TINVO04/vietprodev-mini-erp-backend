@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Categories.Dtos;
@@ -356,6 +357,112 @@ public sealed class PurchaseOrderApiTests
         Assert.False(body.Success);
         Assert.Null(body.Data);
         Assert.Null(body.Errors);
+    }
+
+    [Fact]
+    public async Task Create_NullItem_ReturnsUnifiedBadRequest()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var json = $$"""
+            {
+              "supplierId": "{{supplier.Id}}",
+              "items": [null]
+            }
+            """;
+
+        var response = await client.PostAsync(
+            "/api/purchase-orders",
+            new StringContent(json, Encoding.UTF8, "application/json"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Contains(body.Errors!.Keys, key =>
+            key.Contains("Items[0]", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Create_MalformedJson_ReturnsUnifiedBadRequest()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        const string malformedJson = """
+            {
+              "supplierId": "not-finished",
+              "items": [
+            """;
+
+        var response = await client.PostAsync(
+            "/api/purchase-orders",
+            new StringContent(malformedJson, Encoding.UTF8, "application/json"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.NotEmpty(body.Errors!);
+    }
+
+    [Fact]
+    public async Task Create_DuplicateProduct_ReturnsUnifiedBadRequest()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var product = await CreateProductAsync(client);
+        var request = new CreatePurchaseOrderRequest(
+            supplier.Id,
+            [
+                new CreatePurchaseOrderItemRequest(product.Id, 1, 10),
+                new CreatePurchaseOrderItemRequest(product.Id, 2, 12.50m)
+            ]);
+
+        var response = await client.PostAsJsonAsync("/api/purchase-orders", request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Contains(nameof(CreatePurchaseOrderRequest.Items), body.Errors!.Keys);
+    }
+
+    [Fact]
+    public async Task Create_InvalidNumericJsonValue_ReturnsUnifiedBadRequest()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var product = await CreateProductAsync(client);
+        var json = $$"""
+            {
+              "supplierId": "{{supplier.Id}}",
+              "items": [
+                {
+                  "productId": "{{product.Id}}",
+                  "quantity": "two",
+                  "unitPrice": 12.50
+                }
+              ]
+            }
+            """;
+
+        var response = await client.PostAsync(
+            "/api/purchase-orders",
+            new StringContent(json, Encoding.UTF8, "application/json"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Contains(body.Errors!.Keys, key =>
+            key.Contains("quantity", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
