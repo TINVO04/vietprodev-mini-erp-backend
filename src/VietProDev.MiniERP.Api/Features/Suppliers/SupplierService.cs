@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
@@ -111,6 +112,9 @@ public sealed class SupplierService(
         Guid id,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+        await LockSupplierAsync(id, cancellationToken);
+
         var supplier = await dbContext.Suppliers
             .SingleOrDefaultAsync(
                 supplier => supplier.Id == id && supplier.IsActive,
@@ -136,7 +140,34 @@ public sealed class SupplierService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         logger.LogInformation("Supplier {SupplierId} was deactivated.", supplier.Id);
+    }
+
+    private async Task<IDbContextTransaction?> BeginTransactionIfRelationalAsync(
+        CancellationToken cancellationToken)
+    {
+        return dbContext.Database.IsRelational()
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+    }
+
+    private async Task LockSupplierAsync(
+        Guid supplierId,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM suppliers WHERE id = {supplierId} FOR UPDATE",
+            cancellationToken);
     }
 
     private async Task EnsurePhoneIsUniqueAsync(

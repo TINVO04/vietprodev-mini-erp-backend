@@ -16,6 +16,7 @@ Nền tảng hiện có:
 - Product CRUD API với deactivation (soft delete) và thông tin Category/Unit trong response.
 - Inventory API để nhập kho, xuất kho, xem tồn theo Product và xem lịch sử giao dịch.
 - Register, Login và Profile API với password hashing và JWT Bearer authentication.
+- Purchase Order API để tạo phiếu nháp, xem danh sách/chi tiết, xác nhận nhập kho hoặc hủy phiếu nháp.
 - FluentValidation cho request DTO.
 - Automated tests bằng xUnit.
 - `GET /api/health`.
@@ -223,6 +224,67 @@ Ví dụ nhập kho:
 }
 ```
 
+## Purchase Order API
+
+```text
+POST /api/purchase-orders
+GET  /api/purchase-orders
+GET  /api/purchase-orders/{id}
+POST /api/purchase-orders/{id}/confirm
+POST /api/purchase-orders/{id}/cancel
+```
+
+Purchase Order là phiếu ghi nhận doanh nghiệp dự định nhập những sản phẩm nào từ một Supplier. Client chỉ gửi `supplierId`, danh sách `productId`, `quantity` và `unitPrice`; backend tự sinh `orderNumber`, tính `lineTotal` cho từng dòng và `totalAmount` cho toàn phiếu. Supplier và Product phải tồn tại, đang active; mỗi Product chỉ được xuất hiện một lần trong cùng request.
+
+Ví dụ tạo Purchase Order:
+
+```json
+{
+  "supplierId": "60000000-0000-0000-0000-000000000001",
+  "items": [
+    {
+      "productId": "70000000-0000-0000-0000-000000000001",
+      "quantity": 2.500,
+      "unitPrice": 15.00
+    },
+    {
+      "productId": "70000000-0000-0000-0000-000000000002",
+      "quantity": 3.000,
+      "unitPrice": 10.00
+    }
+  ]
+}
+```
+
+### Vòng đời trạng thái
+
+```text
+Draft ──confirm──> Confirmed
+  └─────cancel───> Cancelled
+```
+
+- `Draft` giống phiếu nháp: dữ liệu đã được lưu nhưng chưa cộng hàng vào kho và chưa ghi StockTransaction.
+- `Confirm` giống thao tác chốt nhập hàng: hệ thống cộng tồn kho cho mọi item, ghi một StockTransaction `Import` cho mỗi item với `ReferenceType = PURCHASE_ORDER`, rồi chuyển phiếu sang `Confirmed`.
+- `Cancel` chỉ hủy phiếu đang `Draft`, chuyển trạng thái sang `Cancelled` và không thay đổi tồn kho.
+- Phiếu `Confirmed` hoặc `Cancelled` không thể confirm/cancel lại; API trả HTTP 409. Phiếu không tồn tại trả HTTP 404.
+
+Confirm chạy trong một database transaction. Có thể hiểu transaction như một gói thay đổi: cập nhật toàn bộ Inventory, tạo các StockTransaction và đổi trạng thái Purchase Order phải cùng thành công; nếu một bước lỗi thì toàn bộ gói được rollback, không để dữ liệu hoàn thành một nửa.
+
+Trên PostgreSQL, service khóa Purchase Order và các Product liên quan bằng `FOR UPDATE`, khóa Product theo thứ tự ổn định và dùng một batched lock query. Cơ chế này ngăn hai request cùng confirm một phiếu làm tăng kho hai lần, đồng thời giảm nguy cơ deadlock khi hai phiếu có Product giao nhau. Order number có unique index `ux_purchase_orders_order_number`; định dạng backend hiện tại là `PO-yyyyMMdd-{GUID}`.
+
+### Kiểm tra bằng Swagger
+
+Sau khi chạy API ở môi trường Development, mở Swagger UI và kiểm tra theo thứ tự:
+
+1. Dùng API Supplier/Product để lấy một Supplier active và các Product active.
+2. Gọi `POST /api/purchase-orders`; xác minh HTTP 201, trạng thái `Draft`, items và totals do backend tính.
+3. Gọi `GET /api/purchase-orders` và `GET /api/purchase-orders/{id}`; xác minh HTTP 200 và dữ liệu supplier/items/products.
+4. Gọi `POST /api/purchase-orders/{id}/confirm`; xác minh trạng thái `Confirmed`, sau đó đọc Inventory và StockTransaction để kiểm tra quantity/reference.
+5. Tạo phiếu Draft khác rồi gọi `POST /api/purchase-orders/{id}/cancel`; xác minh trạng thái `Cancelled` và Inventory không đổi.
+6. Gọi lại confirm/cancel trên phiếu không còn Draft; xác minh HTTP 409 theo unified response.
+
+Chỉ dùng dữ liệu thử riêng khi kiểm tra thủ công. Không đưa connection string, database password, JWT, access token hoặc ảnh chụp chứa thông tin nhạy cảm vào README, issue hay Pull Request.
+
 ## Automated tests
 
 Chạy toàn bộ test:
@@ -231,7 +293,7 @@ Chạy toàn bộ test:
 dotnet test VietProDev.MiniERP.sln --configuration Release
 ```
 
-Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử và các quy tắc không deactivate dữ liệu đang được tham chiếu.
+Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử và Purchase Order create/query/confirm/cancel. Purchase Order còn có PostgreSQL evidence cho rollback, concurrent transitions, supplier/product deactivation races, deterministic locking, deadlock safety và order-number uniqueness.
 
 PostgreSQL integration tests đọc connection string từ biến môi trường `InventoryIntegrationTests__ConnectionString`. Nếu biến chưa được cấu hình, các test này được đánh dấu skip thay vì dùng connection string hard-code.
 

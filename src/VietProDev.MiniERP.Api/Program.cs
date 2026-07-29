@@ -19,6 +19,7 @@ using VietProDev.MiniERP.Api.Features.Categories;
 using VietProDev.MiniERP.Api.Features.Customers;
 using VietProDev.MiniERP.Api.Features.Inventory;
 using VietProDev.MiniERP.Api.Features.Products;
+using VietProDev.MiniERP.Api.Features.PurchaseOrders;
 using VietProDev.MiniERP.Api.Features.Suppliers;
 using VietProDev.MiniERP.Api.Features.Units;
 
@@ -55,6 +56,7 @@ builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<ICustomerService, CustomerService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
 builder.Services.AddScoped<IProductService, ProductService>();
+builder.Services.AddScoped<IPurchaseOrderService, PurchaseOrderService>();
 builder.Services.AddScoped<ISupplierService, SupplierService>();
 builder.Services.AddScoped<IUnitService, UnitService>();
 
