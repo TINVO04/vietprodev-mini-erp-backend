@@ -101,6 +101,79 @@ public sealed class SalesOrderService(
         }
     }
 
+    public async Task<IReadOnlyList<SalesOrderResponse>> GetAllAsync(
+        CancellationToken cancellationToken = default)
+    {
+        return await dbContext.SalesOrders
+            .AsNoTracking()
+            .OrderByDescending(order => order.OrderedAtUtc)
+            .ThenByDescending(order => order.Id)
+            .Select(order => new SalesOrderResponse(
+                order.Id,
+                order.OrderNumber,
+                order.CustomerId,
+                order.Customer.Name,
+                order.Status,
+                order.PaymentStatus,
+                order.TotalAmount,
+                order.OrderedAtUtc,
+                order.ConfirmedAtUtc,
+                order.CancelledAtUtc,
+                order.CreatedAtUtc,
+                order.UpdatedAtUtc,
+                order.Items
+                    .OrderBy(item => item.Product.Name)
+                    .ThenBy(item => item.ProductId)
+                    .Select(item => new SalesOrderItemResponse(
+                        item.Id,
+                        item.ProductId,
+                        item.Product.Name,
+                        item.Product.Sku,
+                        item.Quantity,
+                        item.UnitPrice,
+                        item.LineTotal))
+                    .ToList()))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<SalesOrderResponse> GetByIdAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        var order = await dbContext.SalesOrders
+            .AsNoTracking()
+            .Where(order => order.Id == id)
+            .Select(order => new SalesOrderResponse(
+                order.Id,
+                order.OrderNumber,
+                order.CustomerId,
+                order.Customer.Name,
+                order.Status,
+                order.PaymentStatus,
+                order.TotalAmount,
+                order.OrderedAtUtc,
+                order.ConfirmedAtUtc,
+                order.CancelledAtUtc,
+                order.CreatedAtUtc,
+                order.UpdatedAtUtc,
+                order.Items
+                    .OrderBy(item => item.Product.Name)
+                    .ThenBy(item => item.ProductId)
+                    .Select(item => new SalesOrderItemResponse(
+                        item.Id,
+                        item.ProductId,
+                        item.Product.Name,
+                        item.Product.Sku,
+                        item.Quantity,
+                        item.UnitPrice,
+                        item.LineTotal))
+                    .ToList()))
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return order
+            ?? throw new NotFoundException($"Sales order '{id}' was not found.");
+    }
+
     private async Task<Customer> GetActiveCustomerAsync(
         Guid customerId,
         CancellationToken cancellationToken)

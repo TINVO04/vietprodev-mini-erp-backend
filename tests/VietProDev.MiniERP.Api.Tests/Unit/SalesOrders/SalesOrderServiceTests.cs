@@ -320,6 +320,115 @@ public sealed class SalesOrderServiceTests
         Assert.Equal(1.01m, result.TotalAmount);
     }
 
+    [Fact]
+    public async Task GetAllAsync_EmptyStore_ReturnsEmptyList()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+
+        var results = await service.GetAllAsync();
+
+        Assert.Empty(results);
+    }
+
+    [Fact]
+    public async Task GetAllAsync_OrdersByOrderedTimeAndIdDescending()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var earlierOrder = CreateOrder(customer, product, DateTimeOffset.UtcNow.AddDays(-1));
+        var laterTime = DateTimeOffset.UtcNow;
+        var lowerIdOrder = CreateOrder(
+            customer,
+            product,
+            laterTime,
+            Guid.Parse("10000000-0000-0000-0000-000000000000"));
+        var higherIdOrder = CreateOrder(
+            customer,
+            product,
+            laterTime,
+            Guid.Parse("20000000-0000-0000-0000-000000000000"));
+        dbContext.SalesOrders.AddRange(earlierOrder, lowerIdOrder, higherIdOrder);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var results = await service.GetAllAsync();
+
+        Assert.Equal(
+            [higherIdOrder.Id, lowerIdOrder.Id, earlierOrder.Id],
+            results.Select(order => order.Id).ToArray());
+        Assert.All(results, order => Assert.Equal(customer.Name, order.CustomerName));
+        Assert.All(results, order => Assert.Equal(PaymentStatus.Unpaid, order.PaymentStatus));
+        Assert.All(results, order => Assert.Single(order.Items));
+    }
+
+    [Fact]
+    public async Task GetAllAsync_ReadOnlyQuery_DoesNotTrackOrders()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        dbContext.SalesOrders.Add(CreateOrder(customer, product, DateTimeOffset.UtcNow));
+        await dbContext.SaveChangesAsync();
+        dbContext.ChangeTracker.Clear();
+        var service = CreateService(dbContext);
+
+        var results = await service.GetAllAsync();
+
+        Assert.Single(results);
+        Assert.Empty(dbContext.ChangeTracker.Entries<SalesOrder>());
+        Assert.Empty(dbContext.ChangeTracker.Entries<SalesOrderItem>());
+    }
+
+    [Fact]
+    public async Task GetByIdAsync_ExistingOrder_ReturnsCustomerAndOrderedProductDetails()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var laterProduct = await SeedProductAsync(dbContext, "Z-001", "Zeta Product");
+        var earlierProduct = await SeedProductAsync(dbContext, "A-001", "Alpha Product");
+        var order = CreateOrder(customer, laterProduct, DateTimeOffset.UtcNow);
+        order.Items.Add(new SalesOrderItem
+        {
+            Id = Guid.NewGuid(),
+            ProductId = earlierProduct.Id,
+            Quantity = 1,
+            UnitPrice = 25,
+            LineTotal = 25
+        });
+        order.TotalAmount += 25;
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        dbContext.ChangeTracker.Clear();
+        var service = CreateService(dbContext);
+
+        var result = await service.GetByIdAsync(order.Id);
+
+        Assert.Equal(order.Id, result.Id);
+        Assert.Equal(customer.Name, result.CustomerName);
+        Assert.Equal(PaymentStatus.Unpaid, result.PaymentStatus);
+        Assert.Equal(
+            [earlierProduct.Id, laterProduct.Id],
+            result.Items.Select(item => item.ProductId).ToArray());
+        Assert.Equal("Alpha Product", result.Items[0].ProductName);
+        Assert.Equal("A-001", result.Items[0].ProductSku);
+        Assert.Empty(dbContext.ChangeTracker.Entries<SalesOrder>());
+        Assert.Empty(dbContext.ChangeTracker.Entries<SalesOrderItem>());
+    }
+
+    [Fact]
+    public async Task GetByIdAsync_MissingOrder_ThrowsNotFoundException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+
+        var exception = await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.GetByIdAsync(Guid.NewGuid()));
+
+        Assert.StartsWith("Sales order", exception.Message);
+    }
+
     private static CreateSalesOrderRequest CreateRequest(
         Guid customerId,
         Guid productId,
@@ -328,6 +437,36 @@ public sealed class SalesOrderServiceTests
 
     private static SalesOrderService CreateService(AppDbContext dbContext) =>
         new(dbContext, NullLogger<SalesOrderService>.Instance);
+
+    private static SalesOrder CreateOrder(
+        Customer customer,
+        Product product,
+        DateTimeOffset orderedAtUtc,
+        Guid? id = null)
+    {
+        var order = new SalesOrder
+        {
+            Id = id ?? Guid.NewGuid(),
+            OrderNumber = $"SO-{Guid.NewGuid():N}",
+            CustomerId = customer.Id,
+            Status = SalesOrderStatus.Draft,
+            PaymentStatus = PaymentStatus.Unpaid,
+            TotalAmount = 20,
+            OrderedAtUtc = orderedAtUtc,
+            CreatedAtUtc = orderedAtUtc,
+            UpdatedAtUtc = orderedAtUtc
+        };
+        order.Items.Add(new SalesOrderItem
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Quantity = 2,
+            UnitPrice = 10,
+            LineTotal = 20
+        });
+
+        return order;
+    }
 
     private static async Task<Customer> SeedCustomerAsync(
         AppDbContext dbContext,
