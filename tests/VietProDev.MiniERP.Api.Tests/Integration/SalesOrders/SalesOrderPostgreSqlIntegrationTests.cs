@@ -506,6 +506,121 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
         }
     }
 
+    [PostgreSqlFact]
+    public async Task ConfirmAsync_OverlappingMultiItemOrders_LocksProductsDeterministicallyWithoutDeadlock()
+    {
+        var fixture = await SeedOverlappingOrdersAsync();
+        var orderLockBarrier = new SalesOrderLockBarrierInterceptor(2);
+        using var timeoutCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        try
+        {
+            await using var firstDbContext = CreateDbContext(orderLockBarrier);
+            await using var secondDbContext = CreateDbContext(orderLockBarrier);
+            var firstService = new SalesOrderService(
+                firstDbContext,
+                NullLogger<SalesOrderService>.Instance);
+            var secondService = new SalesOrderService(
+                secondDbContext,
+                NullLogger<SalesOrderService>.Instance);
+
+            var results = await Task.WhenAll(
+                CaptureExceptionAsync(() =>
+                    firstService.ConfirmAsync(
+                        fixture.FirstSalesOrderId,
+                        timeoutCancellation.Token)),
+                CaptureExceptionAsync(() =>
+                    secondService.ConfirmAsync(
+                        fixture.SecondSalesOrderId,
+                        timeoutCancellation.Token)));
+
+            Assert.All(results, Assert.Null);
+
+            await using var verificationDbContext = CreateDbContext();
+            var orders = await verificationDbContext.SalesOrders
+                .AsNoTracking()
+                .Where(order => fixture.SalesOrderIds.Contains(order.Id))
+                .ToListAsync(timeoutCancellation.Token);
+            var inventories = await verificationDbContext.Inventory
+                .AsNoTracking()
+                .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
+                .ToListAsync(timeoutCancellation.Token);
+            var transactions = await verificationDbContext.StockTransactions
+                .AsNoTracking()
+                .Where(transaction =>
+                    transaction.ReferenceType == SalesOrderReferenceType &&
+                    transaction.ReferenceId.HasValue &&
+                    fixture.SalesOrderIds.Contains(transaction.ReferenceId.Value))
+                .ToListAsync(timeoutCancellation.Token);
+
+            Assert.Equal(2, orders.Count);
+            Assert.All(orders, order =>
+            {
+                Assert.Equal(SalesOrderStatus.Confirmed, order.Status);
+                Assert.NotNull(order.ConfirmedAtUtc);
+                Assert.Null(order.CancelledAtUtc);
+            });
+
+            Assert.Equal(2, inventories.Count);
+            Assert.Equal(
+                fixture.FirstProductInitialQuantity -
+                fixture.FirstOrderFirstProductQuantity -
+                fixture.SecondOrderFirstProductQuantity,
+                inventories.Single(inventory =>
+                    inventory.ProductId == fixture.FirstProductId).Quantity);
+            Assert.Equal(
+                fixture.SecondProductInitialQuantity -
+                fixture.FirstOrderSecondProductQuantity -
+                fixture.SecondOrderSecondProductQuantity,
+                inventories.Single(inventory =>
+                    inventory.ProductId == fixture.SecondProductId).Quantity);
+
+            Assert.Equal(4, transactions.Count);
+            Assert.Equal(2, transactions.Count(transaction =>
+                transaction.ReferenceId == fixture.FirstSalesOrderId));
+            Assert.Equal(2, transactions.Count(transaction =>
+                transaction.ReferenceId == fixture.SecondSalesOrderId));
+            Assert.All(transactions, transaction =>
+                Assert.Equal(StockTransactionType.Export, transaction.Type));
+        }
+        finally
+        {
+            orderLockBarrier.Release();
+            await CleanupOverlappingOrdersAsync(fixture);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task ConfirmAsync_MultipleItems_UsesSingleBatchedProductLockCommand()
+    {
+        var fixture = await SeedDraftOrderAsync();
+        var commandInterceptor = new ProductLockCommandCountingInterceptor();
+
+        try
+        {
+            await using (var confirmationDbContext = CreateDbContext(commandInterceptor))
+            {
+                var service = new SalesOrderService(
+                    confirmationDbContext,
+                    NullLogger<SalesOrderService>.Instance);
+
+                var response = await service.ConfirmAsync(fixture.SalesOrderId);
+
+                Assert.Equal(SalesOrderStatus.Confirmed, response.Status);
+            }
+
+            Assert.Equal(1, commandInterceptor.BatchedProductLockCommandCount);
+            Assert.Equal(0, commandInterceptor.SingleProductLockCommandCount);
+            Assert.Equal(
+                fixture.ProductIds.Order().ToArray(),
+                commandInterceptor.LockedProductIds);
+        }
+        finally
+        {
+            await CleanupAsync(fixture);
+        }
+    }
+
     private static async Task<Exception?> CaptureExceptionAsync(Func<Task> action)
     {
         try
@@ -705,6 +820,149 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
             product.SellingPrice);
     }
 
+    private static async Task<OverlappingOrdersFixture> SeedOverlappingOrdersAsync()
+    {
+        await using var dbContext = CreateDbContext();
+        await dbContext.Database.MigrateAsync();
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        var category = new Category
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Deterministic sales locking category {suffix}",
+            IsActive = true
+        };
+        var unit = new Unit
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Deterministic sales locking unit {suffix}",
+            Symbol = "dslt",
+            IsActive = true
+        };
+        var customer = new Customer
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Deterministic sales locking customer {suffix}",
+            IsActive = true,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+        var firstProduct = CreateProduct(
+            category.Id,
+            unit.Id,
+            suffix,
+            "deterministic-first",
+            now,
+            sellingPrice: 10.00m);
+        var secondProduct = CreateProduct(
+            category.Id,
+            unit.Id,
+            suffix,
+            "deterministic-second",
+            now,
+            sellingPrice: 20.00m);
+        var firstInventory = new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = firstProduct.Id,
+            Quantity = 10.000m,
+            UpdatedAtUtc = now
+        };
+        var secondInventory = new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = secondProduct.Id,
+            Quantity = 20.000m,
+            UpdatedAtUtc = now
+        };
+        var firstOrder = new SalesOrder
+        {
+            Id = Guid.NewGuid(),
+            OrderNumber = $"SO-DL-FIRST-{suffix}",
+            CustomerId = customer.Id,
+            Status = SalesOrderStatus.Draft,
+            PaymentStatus = PaymentStatus.Unpaid,
+            TotalAmount = 50.00m,
+            OrderedAtUtc = now,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+            Items =
+            [
+                new SalesOrderItem
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = firstProduct.Id,
+                    Quantity = 1.000m,
+                    UnitPrice = 10.00m,
+                    LineTotal = 10.00m
+                },
+                new SalesOrderItem
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = secondProduct.Id,
+                    Quantity = 2.000m,
+                    UnitPrice = 20.00m,
+                    LineTotal = 40.00m
+                }
+            ]
+        };
+        var secondOrder = new SalesOrder
+        {
+            Id = Guid.NewGuid(),
+            OrderNumber = $"SO-DL-SECOND-{suffix}",
+            CustomerId = customer.Id,
+            Status = SalesOrderStatus.Draft,
+            PaymentStatus = PaymentStatus.Unpaid,
+            TotalAmount = 100.00m,
+            OrderedAtUtc = now,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+            Items =
+            [
+                new SalesOrderItem
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = secondProduct.Id,
+                    Quantity = 3.000m,
+                    UnitPrice = 20.00m,
+                    LineTotal = 60.00m
+                },
+                new SalesOrderItem
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = firstProduct.Id,
+                    Quantity = 4.000m,
+                    UnitPrice = 10.00m,
+                    LineTotal = 40.00m
+                }
+            ]
+        };
+
+        dbContext.Categories.Add(category);
+        dbContext.Units.Add(unit);
+        dbContext.Customers.Add(customer);
+        dbContext.Products.AddRange(firstProduct, secondProduct);
+        dbContext.Inventory.AddRange(firstInventory, secondInventory);
+        dbContext.SalesOrders.AddRange(firstOrder, secondOrder);
+        await dbContext.SaveChangesAsync();
+
+        return new OverlappingOrdersFixture(
+            firstOrder.Id,
+            secondOrder.Id,
+            customer.Id,
+            category.Id,
+            unit.Id,
+            firstProduct.Id,
+            secondProduct.Id,
+            firstInventory.Quantity,
+            secondInventory.Quantity,
+            1.000m,
+            2.000m,
+            4.000m,
+            3.000m);
+    }
+
     private static Product CreateProduct(
         Guid categoryId,
         Guid unitId,
@@ -740,6 +998,40 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
             .ExecuteDeleteAsync();
         await dbContext.SalesOrders
             .Where(order => order.Id == fixture.SalesOrderId)
+            .ExecuteDeleteAsync();
+        await dbContext.Inventory
+            .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
+            .ExecuteDeleteAsync();
+        await dbContext.Products
+            .Where(product => fixture.ProductIds.Contains(product.Id))
+            .ExecuteDeleteAsync();
+        await dbContext.Customers
+            .Where(customer => customer.Id == fixture.CustomerId)
+            .ExecuteDeleteAsync();
+        await dbContext.Categories
+            .Where(category => category.Id == fixture.CategoryId)
+            .ExecuteDeleteAsync();
+        await dbContext.Units
+            .Where(unit => unit.Id == fixture.UnitId)
+            .ExecuteDeleteAsync();
+    }
+
+    private static async Task CleanupOverlappingOrdersAsync(
+        OverlappingOrdersFixture fixture)
+    {
+        await using var dbContext = CreateDbContext();
+
+        await dbContext.StockTransactions
+            .Where(transaction =>
+                transaction.ReferenceType == SalesOrderReferenceType &&
+                transaction.ReferenceId.HasValue &&
+                fixture.SalesOrderIds.Contains(transaction.ReferenceId.Value))
+            .ExecuteDeleteAsync();
+        await dbContext.SalesOrderItems
+            .Where(item => fixture.SalesOrderIds.Contains(item.SalesOrderId))
+            .ExecuteDeleteAsync();
+        await dbContext.SalesOrders
+            .Where(order => fixture.SalesOrderIds.Contains(order.Id))
             .ExecuteDeleteAsync();
         await dbContext.Inventory
             .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
@@ -797,6 +1089,28 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
             .ExecuteDeleteAsync();
     }
 
+    private sealed record OverlappingOrdersFixture(
+        Guid FirstSalesOrderId,
+        Guid SecondSalesOrderId,
+        Guid CustomerId,
+        Guid CategoryId,
+        Guid UnitId,
+        Guid FirstProductId,
+        Guid SecondProductId,
+        decimal FirstProductInitialQuantity,
+        decimal SecondProductInitialQuantity,
+        decimal FirstOrderFirstProductQuantity,
+        decimal FirstOrderSecondProductQuantity,
+        decimal SecondOrderFirstProductQuantity,
+        decimal SecondOrderSecondProductQuantity)
+    {
+        public Guid[] SalesOrderIds =>
+            [FirstSalesOrderId, SecondSalesOrderId];
+
+        public Guid[] ProductIds =>
+            [FirstProductId, SecondProductId];
+    }
+
     private sealed record CustomerRaceFixture(
         Guid CustomerId,
         Guid CategoryId,
@@ -818,6 +1132,82 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
         decimal SecondProductExportQuantity)
     {
         public Guid[] ProductIds => [FirstProductId, SecondProductId];
+    }
+
+    private sealed class SalesOrderLockBarrierInterceptor(int participantCount) :
+        DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource releaseSignal = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        private int arrivedParticipantCount;
+
+        public void Release() => releaseSignal.TrySetResult();
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (IsSalesOrderLockCommand(command.CommandText))
+            {
+                if (Interlocked.Increment(ref arrivedParticipantCount) == participantCount)
+                {
+                    releaseSignal.TrySetResult();
+                }
+
+                await releaseSignal.Task.WaitAsync(cancellationToken);
+            }
+
+            return await base.NonQueryExecutedAsync(
+                command,
+                eventData,
+                result,
+                cancellationToken);
+        }
+    }
+
+    private static bool IsSalesOrderLockCommand(string commandText) =>
+        commandText.Contains(
+            "SELECT id FROM sales_orders",
+            StringComparison.OrdinalIgnoreCase) &&
+        commandText.Contains("FOR UPDATE", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class ProductLockCommandCountingInterceptor : DbCommandInterceptor
+    {
+        public int BatchedProductLockCommandCount { get; private set; }
+
+        public int SingleProductLockCommandCount { get; private set; }
+
+        public Guid[] LockedProductIds { get; private set; } = [];
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (IsBatchedProductLockCommand(command.CommandText))
+            {
+                BatchedProductLockCommandCount++;
+                LockedProductIds = command.Parameters
+                    .Cast<DbParameter>()
+                    .Select(parameter => parameter.Value)
+                    .OfType<Guid[]>()
+                    .Single()
+                    .ToArray();
+            }
+            else if (IsSingleProductLockCommand(command.CommandText))
+            {
+                SingleProductLockCommandCount++;
+            }
+
+            return base.NonQueryExecutingAsync(
+                command,
+                eventData,
+                result,
+                cancellationToken);
+        }
     }
 
     private sealed class ProductDeactivationLockInterceptor : DbCommandInterceptor
