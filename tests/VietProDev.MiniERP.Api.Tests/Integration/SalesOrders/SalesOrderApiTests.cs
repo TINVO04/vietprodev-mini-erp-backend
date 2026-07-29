@@ -453,6 +453,163 @@ public sealed class SalesOrderApiTests
         await AssertNoSalesOrdersOrStockTransactionsAsync(factory);
     }
 
+    [Fact]
+    public async Task Confirm_DraftOrder_ReturnsConfirmedOrderAndExportsInventoryOnce()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var customer = await CreateCustomerAsync(client);
+        var product = await CreateProductAsync(client);
+        await SeedInventoryAsync(factory, product.Id, 10);
+        var createdOrder = await CreateSalesOrderAsync(client, customer.Id, product.Id, 2);
+
+        var response = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/confirm",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        Assert.NotNull(body);
+        Assert.True(body.Success);
+        Assert.Null(body.Errors);
+        var confirmedOrder = Assert.IsType<SalesOrderResponse>(body.Data);
+        Assert.Equal(SalesOrderStatus.Confirmed, confirmedOrder.Status);
+        Assert.Equal(PaymentStatus.Unpaid, confirmedOrder.PaymentStatus);
+        Assert.NotNull(confirmedOrder.ConfirmedAtUtc);
+        Assert.Null(confirmedOrder.CancelledAtUtc);
+        Assert.Equal(createdOrder.TotalAmount, confirmedOrder.TotalAmount);
+        await AssertInventoryQuantityAsync(factory, product.Id, 8);
+        await AssertSingleExportTransactionAsync(
+            factory,
+            product.Id,
+            2,
+            createdOrder.Id);
+
+        var detailResponse = await client.GetAsync($"/api/sales-orders/{createdOrder.Id}");
+        detailResponse.EnsureSuccessStatusCode();
+        var detailBody = await detailResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var persistedOrder = Assert.IsType<SalesOrderResponse>(detailBody?.Data);
+        Assert.Equal(SalesOrderStatus.Confirmed, persistedOrder.Status);
+        Assert.Equal(confirmedOrder.ConfirmedAtUtc, persistedOrder.ConfirmedAtUtc);
+    }
+
+    [Fact]
+    public async Task Confirm_MissingOrder_ReturnsUnifiedNotFound()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.PostAsync(
+            $"/api/sales-orders/{Guid.NewGuid()}/confirm",
+            content: null);
+
+        await AssertUnifiedNotFoundAsync(response);
+    }
+
+    [Fact]
+    public async Task Confirm_AlreadyConfirmedOrder_ReturnsUnifiedConflictWithoutDoubleExport()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var customer = await CreateCustomerAsync(client);
+        var product = await CreateProductAsync(client);
+        await SeedInventoryAsync(factory, product.Id, 10);
+        var createdOrder = await CreateSalesOrderAsync(client, customer.Id, product.Id, 2);
+        var firstResponse = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/confirm",
+            content: null);
+        firstResponse.EnsureSuccessStatusCode();
+        var firstBody = await firstResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var firstConfirmation = Assert.IsType<SalesOrderResponse>(firstBody?.Data);
+
+        var secondResponse = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/confirm",
+            content: null);
+
+        await AssertUnifiedConflictAsync(secondResponse);
+        await AssertInventoryQuantityAsync(factory, product.Id, 8);
+        await AssertSingleExportTransactionAsync(
+            factory,
+            product.Id,
+            2,
+            createdOrder.Id);
+
+        var detailResponse = await client.GetAsync($"/api/sales-orders/{createdOrder.Id}");
+        detailResponse.EnsureSuccessStatusCode();
+        var detailBody = await detailResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var persistedOrder = Assert.IsType<SalesOrderResponse>(detailBody?.Data);
+        Assert.Equal(SalesOrderStatus.Confirmed, persistedOrder.Status);
+        Assert.Equal(firstConfirmation.ConfirmedAtUtc, persistedOrder.ConfirmedAtUtc);
+        Assert.Null(persistedOrder.CancelledAtUtc);
+    }
+
+    [Fact]
+    public async Task Confirm_CancelledOrder_ReturnsUnifiedConflictWithoutExportingInventory()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var customer = await CreateCustomerAsync(client);
+        var product = await CreateProductAsync(client);
+        await SeedInventoryAsync(factory, product.Id, 10);
+        var createdOrder = await CreateSalesOrderAsync(client, customer.Id, product.Id, 2);
+        var cancelResponse = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/cancel",
+            content: null);
+        cancelResponse.EnsureSuccessStatusCode();
+        var cancelBody = await cancelResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var cancelledOrder = Assert.IsType<SalesOrderResponse>(cancelBody?.Data);
+
+        var response = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/confirm",
+            content: null);
+
+        await AssertUnifiedConflictAsync(response);
+        await AssertInventoryQuantityAsync(factory, product.Id, 10);
+        await AssertStockTransactionCountAsync(factory, 0);
+
+        var detailResponse = await client.GetAsync($"/api/sales-orders/{createdOrder.Id}");
+        detailResponse.EnsureSuccessStatusCode();
+        var detailBody = await detailResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var persistedOrder = Assert.IsType<SalesOrderResponse>(detailBody?.Data);
+        Assert.Equal(SalesOrderStatus.Cancelled, persistedOrder.Status);
+        Assert.Null(persistedOrder.ConfirmedAtUtc);
+        Assert.Equal(cancelledOrder.CancelledAtUtc, persistedOrder.CancelledAtUtc);
+    }
+
+    [Fact]
+    public async Task Confirm_InventoryBecomesInsufficient_ReturnsUnifiedConflictAndKeepsDraftOrder()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var customer = await CreateCustomerAsync(client);
+        var product = await CreateProductAsync(client);
+        await SeedInventoryAsync(factory, product.Id, 10);
+        var createdOrder = await CreateSalesOrderAsync(client, customer.Id, product.Id, 2);
+        await SetInventoryQuantityAsync(factory, product.Id, 1.999m);
+
+        var response = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/confirm",
+            content: null);
+
+        await AssertUnifiedConflictAsync(response);
+        await AssertInventoryQuantityAsync(factory, product.Id, 1.999m);
+        await AssertStockTransactionCountAsync(factory, 0);
+
+        var detailResponse = await client.GetAsync($"/api/sales-orders/{createdOrder.Id}");
+        detailResponse.EnsureSuccessStatusCode();
+        var detailBody = await detailResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var persistedOrder = Assert.IsType<SalesOrderResponse>(detailBody?.Data);
+        Assert.Equal(SalesOrderStatus.Draft, persistedOrder.Status);
+        Assert.Null(persistedOrder.ConfirmedAtUtc);
+        Assert.Null(persistedOrder.CancelledAtUtc);
+    }
+
     private static async Task AssertUnifiedNotFoundAsync(HttpResponseMessage response)
     {
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
@@ -504,6 +661,24 @@ public sealed class SalesOrderApiTests
         Assert.Equal(expectedCount, await dbContext.StockTransactions.CountAsync());
     }
 
+    private static async Task AssertSingleExportTransactionAsync(
+        MiniErpApiFactory factory,
+        Guid productId,
+        decimal quantity,
+        Guid salesOrderId)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var transaction = Assert.Single(await dbContext.StockTransactions
+            .AsNoTracking()
+            .ToListAsync());
+        Assert.Equal(productId, transaction.ProductId);
+        Assert.Equal(StockTransactionType.Export, transaction.Type);
+        Assert.Equal(quantity, transaction.Quantity);
+        Assert.Equal("SALES_ORDER", transaction.ReferenceType);
+        Assert.Equal(salesOrderId, transaction.ReferenceId);
+    }
+
     private static async Task SeedInventoryAsync(
         MiniErpApiFactory factory,
         Guid productId,
@@ -518,6 +693,20 @@ public sealed class SalesOrderApiTests
             Quantity = quantity,
             UpdatedAtUtc = DateTimeOffset.UtcNow
         });
+        await dbContext.SaveChangesAsync();
+    }
+
+    private static async Task SetInventoryQuantityAsync(
+        MiniErpApiFactory factory,
+        Guid productId,
+        decimal quantity)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var inventory = await dbContext.Inventory
+            .SingleAsync(item => item.ProductId == productId);
+        inventory.Quantity = quantity;
+        inventory.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await dbContext.SaveChangesAsync();
     }
 
