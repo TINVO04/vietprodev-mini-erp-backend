@@ -17,6 +17,7 @@ Nền tảng hiện có:
 - Inventory API để nhập kho, xuất kho, xem tồn theo Product và xem lịch sử giao dịch.
 - Register, Login và Profile API với password hashing và JWT Bearer authentication.
 - Purchase Order API để tạo phiếu nháp, xem danh sách/chi tiết, xác nhận nhập kho hoặc hủy phiếu nháp.
+- Sales Order API để tạo đơn nháp, xem danh sách/chi tiết, xác nhận xuất kho hoặc hủy đơn nháp.
 - FluentValidation cho request DTO.
 - Automated tests bằng xUnit.
 - `GET /api/health`.
@@ -285,6 +286,63 @@ Sau khi chạy API ở môi trường Development, mở Swagger UI và kiểm tr
 
 Chỉ dùng dữ liệu thử riêng khi kiểm tra thủ công. Không đưa connection string, database password, JWT, access token hoặc ảnh chụp chứa thông tin nhạy cảm vào README, issue hay Pull Request.
 
+## Sales Order API
+
+```text
+POST /api/sales-orders
+GET  /api/sales-orders
+GET  /api/sales-orders/{id}
+POST /api/sales-orders/{id}/confirm
+POST /api/sales-orders/{id}/cancel
+```
+
+Sales Order là đơn ghi nhận doanh nghiệp dự định bán những sản phẩm nào cho một Customer. Client chỉ gửi `customerId`, danh sách `productId` và `quantity`; backend lấy `sellingPrice` hiện tại làm giá bán snapshot, tự sinh `orderNumber`, tính `lineTotal` cho từng dòng và `totalAmount` cho toàn đơn. Customer và Product phải tồn tại, đang active; mỗi Product chỉ được xuất hiện một lần và tồn kho phải đủ ngay khi tạo đơn.
+
+Ví dụ tạo Sales Order:
+
+```json
+{
+  "customerId": "50000000-0000-0000-0000-000000000001",
+  "items": [
+    {
+      "productId": "70000000-0000-0000-0000-000000000001",
+      "quantity": 2.500
+    },
+    {
+      "productId": "70000000-0000-0000-0000-000000000002",
+      "quantity": 3.000
+    }
+  ]
+}
+```
+
+### Vòng đời trạng thái
+
+```text
+Draft ──confirm──> Confirmed
+  └─────cancel───> Cancelled
+```
+
+- `Draft` là đơn đã lưu nhưng chưa trừ hàng khỏi kho và chưa ghi StockTransaction; trạng thái thanh toán ban đầu là `Unpaid`.
+- `Confirm` chốt xuất hàng: hệ thống trừ tồn kho cho mọi item, ghi một StockTransaction `Export` cho mỗi item với `ReferenceType = SALES_ORDER`, rồi chuyển đơn sang `Confirmed`.
+- `Cancel` chỉ hủy đơn đang `Draft`, chuyển trạng thái sang `Cancelled` và không thay đổi tồn kho.
+- Đơn `Confirmed` hoặc `Cancelled` không thể confirm/cancel lại; API trả HTTP 409. Đơn không tồn tại trả HTTP 404.
+
+Confirm chạy trong một database transaction. Cập nhật toàn bộ Inventory, tạo các StockTransaction và đổi trạng thái Sales Order phải cùng thành công; nếu một bước lỗi thì toàn bộ thay đổi được rollback. Trên PostgreSQL, service khóa Sales Order và các Product liên quan bằng `FOR UPDATE`, khóa Product theo thứ tự ổn định và dùng một batched lock query. Cơ chế này ngăn hai request cùng confirm một đơn làm trừ kho hai lần và giảm nguy cơ deadlock khi hai đơn có Product giao nhau. Order number có unique index `ux_sales_orders_order_number`; định dạng backend hiện tại là `SO-yyyyMMdd-{GUID}`.
+
+### Kiểm tra bằng Swagger
+
+Sau khi chạy API ở môi trường Development, mở Swagger UI và kiểm tra theo thứ tự:
+
+1. Dùng API Customer, Product và Inventory để chuẩn bị một Customer active, các Product active và đủ tồn kho.
+2. Gọi `POST /api/sales-orders`; xác minh HTTP 201, trạng thái `Draft`, `Unpaid`, items dùng selling price từ backend, totals được tính đúng và Inventory chưa thay đổi.
+3. Gọi `GET /api/sales-orders` và `GET /api/sales-orders/{id}`; xác minh HTTP 200 và dữ liệu customer/items/products.
+4. Gọi `POST /api/sales-orders/{id}/confirm`; xác minh trạng thái `Confirmed`, Inventory giảm đúng quantity và mỗi item có một StockTransaction `Export` tham chiếu Sales Order.
+5. Tạo đơn Draft khác rồi gọi `POST /api/sales-orders/{id}/cancel`; xác minh trạng thái `Cancelled`, Inventory và StockTransaction không đổi.
+6. Gọi lại confirm/cancel trên đơn không còn Draft; xác minh HTTP 409 theo unified response.
+
+Chỉ dùng dữ liệu thử riêng khi kiểm tra thủ công. Không đưa connection string, database password, JWT, access token hoặc ảnh chụp chứa thông tin nhạy cảm vào README, issue hay Pull Request.
+
 ## Automated tests
 
 Chạy toàn bộ test:
@@ -293,7 +351,7 @@ Chạy toàn bộ test:
 dotnet test VietProDev.MiniERP.sln --configuration Release
 ```
 
-Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử và Purchase Order create/query/confirm/cancel. Purchase Order còn có PostgreSQL evidence cho rollback, concurrent transitions, supplier/product deactivation races, deterministic locking, deadlock safety và order-number uniqueness.
+Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử, Purchase Order và Sales Order create/query/confirm/cancel. Purchase Order và Sales Order đều có PostgreSQL evidence cho rollback, concurrent transitions, master-data deactivation races, deterministic locking, deadlock safety và order-number uniqueness.
 
 PostgreSQL integration tests đọc connection string từ biến môi trường `InventoryIntegrationTests__ConnectionString`. Nếu biến chưa được cấu hình, các test này được đánh dấu skip thay vì dùng connection string hard-code.
 
