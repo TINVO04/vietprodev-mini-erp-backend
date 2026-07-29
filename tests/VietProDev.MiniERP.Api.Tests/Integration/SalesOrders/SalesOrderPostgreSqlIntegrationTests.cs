@@ -1,10 +1,14 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
+using VietProDev.MiniERP.Api.Features.Customers;
+using VietProDev.MiniERP.Api.Features.Products;
 using VietProDev.MiniERP.Api.Features.SalesOrders;
+using VietProDev.MiniERP.Api.Features.SalesOrders.Dtos;
 
 namespace VietProDev.MiniERP.Api.Tests.Integration.SalesOrders;
 
@@ -335,6 +339,173 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
         }
     }
 
+    [PostgreSqlFact]
+    public async Task CreateAndDeactivateCustomerAsync_ConcurrentRequests_OnlyOneOperationSucceeds()
+    {
+        var fixture = await SeedCustomerRaceFixtureAsync();
+        using var timeoutCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        try
+        {
+            await using var creationDbContext = CreateDbContext();
+            await using var deactivationDbContext = CreateDbContext();
+            var salesOrderService = new SalesOrderService(
+                creationDbContext,
+                NullLogger<SalesOrderService>.Instance);
+            var customerService = new CustomerService(
+                deactivationDbContext,
+                NullLogger<CustomerService>.Instance);
+            var request = new CreateSalesOrderRequest(
+                fixture.CustomerId,
+                [new CreateSalesOrderItemRequest(fixture.ProductId, fixture.Quantity)]);
+            var startSignal = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var creationTask = CaptureExceptionAsync(async () =>
+            {
+                await startSignal.Task.WaitAsync(timeoutCancellation.Token);
+                await salesOrderService.CreateAsync(request, timeoutCancellation.Token);
+            });
+            var deactivationTask = CaptureExceptionAsync(async () =>
+            {
+                await startSignal.Task.WaitAsync(timeoutCancellation.Token);
+                await customerService.DeleteAsync(
+                    fixture.CustomerId,
+                    timeoutCancellation.Token);
+            });
+
+            startSignal.SetResult();
+            var results = await Task.WhenAll(creationTask, deactivationTask);
+
+            Assert.Single(results, exception => exception is null);
+
+            await using var verificationDbContext = CreateDbContext();
+            var customer = await verificationDbContext.Customers
+                .AsNoTracking()
+                .SingleAsync(existingCustomer =>
+                    existingCustomer.Id == fixture.CustomerId,
+                    timeoutCancellation.Token);
+            var orders = await verificationDbContext.SalesOrders
+                .AsNoTracking()
+                .Include(order => order.Items)
+                .Where(order => order.CustomerId == fixture.CustomerId)
+                .ToListAsync(timeoutCancellation.Token);
+
+            if (results[0] is null)
+            {
+                Assert.IsType<ConflictException>(results[1]);
+                Assert.True(customer.IsActive);
+
+                var order = Assert.Single(orders);
+                Assert.Equal(SalesOrderStatus.Draft, order.Status);
+                Assert.Equal(fixture.Quantity * fixture.SellingPrice, order.TotalAmount);
+                Assert.Null(order.ConfirmedAtUtc);
+                Assert.Null(order.CancelledAtUtc);
+
+                var item = Assert.Single(order.Items);
+                Assert.Equal(fixture.ProductId, item.ProductId);
+                Assert.Equal(fixture.Quantity, item.Quantity);
+                Assert.Equal(fixture.SellingPrice, item.UnitPrice);
+                Assert.Equal(fixture.Quantity * fixture.SellingPrice, item.LineTotal);
+            }
+            else
+            {
+                Assert.IsType<NotFoundException>(results[0]);
+                Assert.Null(results[1]);
+                Assert.False(customer.IsActive);
+                Assert.Empty(orders);
+            }
+        }
+        finally
+        {
+            await CleanupCustomerRaceFixtureAsync(fixture);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task ConfirmAsync_ProductDeactivatedWhileWaitingForLock_RollsBackConfirmation()
+    {
+        var fixture = await SeedDraftOrderAsync();
+        var deactivationInterceptor = new ProductDeactivationLockInterceptor();
+        var confirmationInterceptor = new ProductConfirmationLockInterceptor();
+        using var timeoutCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        try
+        {
+            await using var deactivationDbContext = CreateDbContext(deactivationInterceptor);
+            await using var confirmationDbContext = CreateDbContext(confirmationInterceptor);
+            var productService = new ProductService(
+                deactivationDbContext,
+                NullLogger<ProductService>.Instance);
+            var salesOrderService = new SalesOrderService(
+                confirmationDbContext,
+                NullLogger<SalesOrderService>.Instance);
+
+            var deactivationTask = CaptureExceptionAsync(() =>
+                productService.DeleteAsync(
+                    fixture.FirstProductId,
+                    timeoutCancellation.Token));
+            await deactivationInterceptor.LockAcquired.WaitAsync(
+                timeoutCancellation.Token);
+
+            var confirmationTask = CaptureExceptionAsync(() =>
+                salesOrderService.ConfirmAsync(
+                    fixture.SalesOrderId,
+                    timeoutCancellation.Token));
+            await confirmationInterceptor.LockAttempted.WaitAsync(
+                timeoutCancellation.Token);
+
+            deactivationInterceptor.Release();
+            var results = await Task.WhenAll(deactivationTask, confirmationTask);
+
+            Assert.Null(results[0]);
+            Assert.IsType<NotFoundException>(results[1]);
+
+            await using var verificationDbContext = CreateDbContext();
+            var order = await verificationDbContext.SalesOrders
+                .AsNoTracking()
+                .SingleAsync(existingOrder =>
+                    existingOrder.Id == fixture.SalesOrderId,
+                    timeoutCancellation.Token);
+            var products = await verificationDbContext.Products
+                .AsNoTracking()
+                .Where(product => fixture.ProductIds.Contains(product.Id))
+                .ToListAsync(timeoutCancellation.Token);
+            var inventories = await verificationDbContext.Inventory
+                .AsNoTracking()
+                .Where(inventory => fixture.ProductIds.Contains(inventory.ProductId))
+                .ToListAsync(timeoutCancellation.Token);
+            var transactionCount = await verificationDbContext.StockTransactions
+                .CountAsync(transaction =>
+                    transaction.ReferenceType == SalesOrderReferenceType &&
+                    transaction.ReferenceId == fixture.SalesOrderId,
+                    timeoutCancellation.Token);
+
+            Assert.Equal(SalesOrderStatus.Draft, order.Status);
+            Assert.Null(order.ConfirmedAtUtc);
+            Assert.Null(order.CancelledAtUtc);
+            Assert.False(products.Single(product =>
+                product.Id == fixture.FirstProductId).IsActive);
+            Assert.True(products.Single(product =>
+                product.Id == fixture.SecondProductId).IsActive);
+            Assert.Equal(2, inventories.Count);
+            Assert.Equal(
+                fixture.FirstProductInitialQuantity,
+                inventories.Single(inventory =>
+                    inventory.ProductId == fixture.FirstProductId).Quantity);
+            Assert.Equal(
+                fixture.SecondProductInitialQuantity,
+                inventories.Single(inventory =>
+                    inventory.ProductId == fixture.SecondProductId).Quantity);
+            Assert.Equal(0, transactionCount);
+        }
+        finally
+        {
+            deactivationInterceptor.Release();
+            await CleanupAsync(fixture);
+        }
+    }
+
     private static async Task<Exception?> CaptureExceptionAsync(Func<Task> action)
     {
         try
@@ -475,6 +646,65 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
             3.500m);
     }
 
+    private static async Task<CustomerRaceFixture> SeedCustomerRaceFixtureAsync()
+    {
+        await using var dbContext = CreateDbContext();
+        await dbContext.Database.MigrateAsync();
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        var category = new Category
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Customer race category {suffix}",
+            IsActive = true
+        };
+        var unit = new Unit
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Customer race unit {suffix}",
+            Symbol = "crit",
+            IsActive = true
+        };
+        var customer = new Customer
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Customer race customer {suffix}",
+            IsActive = true,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+        var product = CreateProduct(
+            category.Id,
+            unit.Id,
+            suffix,
+            "customer-race",
+            now,
+            sellingPrice: 15.00m);
+        var inventory = new Inventory
+        {
+            Id = Guid.NewGuid(),
+            ProductId = product.Id,
+            Quantity = 10.000m,
+            UpdatedAtUtc = now
+        };
+
+        dbContext.Categories.Add(category);
+        dbContext.Units.Add(unit);
+        dbContext.Customers.Add(customer);
+        dbContext.Products.Add(product);
+        dbContext.Inventory.Add(inventory);
+        await dbContext.SaveChangesAsync();
+
+        return new CustomerRaceFixture(
+            customer.Id,
+            category.Id,
+            unit.Id,
+            product.Id,
+            2.500m,
+            product.SellingPrice);
+    }
+
     private static Product CreateProduct(
         Guid categoryId,
         Guid unitId,
@@ -528,6 +758,53 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
             .ExecuteDeleteAsync();
     }
 
+    private static async Task CleanupCustomerRaceFixtureAsync(
+        CustomerRaceFixture fixture)
+    {
+        await using var dbContext = CreateDbContext();
+
+        var salesOrderIds = await dbContext.SalesOrders
+            .Where(order => order.CustomerId == fixture.CustomerId)
+            .Select(order => order.Id)
+            .ToArrayAsync();
+
+        await dbContext.StockTransactions
+            .Where(transaction =>
+                transaction.ReferenceType == SalesOrderReferenceType &&
+                transaction.ReferenceId.HasValue &&
+                salesOrderIds.Contains(transaction.ReferenceId.Value))
+            .ExecuteDeleteAsync();
+        await dbContext.SalesOrderItems
+            .Where(item => salesOrderIds.Contains(item.SalesOrderId))
+            .ExecuteDeleteAsync();
+        await dbContext.SalesOrders
+            .Where(order => salesOrderIds.Contains(order.Id))
+            .ExecuteDeleteAsync();
+        await dbContext.Inventory
+            .Where(inventory => inventory.ProductId == fixture.ProductId)
+            .ExecuteDeleteAsync();
+        await dbContext.Products
+            .Where(product => product.Id == fixture.ProductId)
+            .ExecuteDeleteAsync();
+        await dbContext.Customers
+            .Where(customer => customer.Id == fixture.CustomerId)
+            .ExecuteDeleteAsync();
+        await dbContext.Categories
+            .Where(category => category.Id == fixture.CategoryId)
+            .ExecuteDeleteAsync();
+        await dbContext.Units
+            .Where(unit => unit.Id == fixture.UnitId)
+            .ExecuteDeleteAsync();
+    }
+
+    private sealed record CustomerRaceFixture(
+        Guid CustomerId,
+        Guid CategoryId,
+        Guid UnitId,
+        Guid ProductId,
+        decimal Quantity,
+        decimal SellingPrice);
+
     private sealed record SalesOrderFixture(
         Guid SalesOrderId,
         Guid CustomerId,
@@ -542,6 +819,77 @@ public sealed class SalesOrderPostgreSqlIntegrationTests
     {
         public Guid[] ProductIds => [FirstProductId, SecondProductId];
     }
+
+    private sealed class ProductDeactivationLockInterceptor : DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource lockAcquired = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource releaseSignal = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task LockAcquired => lockAcquired.Task;
+
+        public void Release() => releaseSignal.TrySetResult();
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (IsSingleProductLockCommand(command.CommandText))
+            {
+                lockAcquired.TrySetResult();
+                await releaseSignal.Task.WaitAsync(cancellationToken);
+            }
+
+            return await base.NonQueryExecutedAsync(
+                command,
+                eventData,
+                result,
+                cancellationToken);
+        }
+    }
+
+    private sealed class ProductConfirmationLockInterceptor : DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource lockAttempted = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task LockAttempted => lockAttempted.Task;
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (IsBatchedProductLockCommand(command.CommandText))
+            {
+                lockAttempted.TrySetResult();
+            }
+
+            return base.NonQueryExecutingAsync(
+                command,
+                eventData,
+                result,
+                cancellationToken);
+        }
+    }
+
+    private static bool IsSingleProductLockCommand(string commandText) =>
+        commandText.Contains(
+            "SELECT id FROM products",
+            StringComparison.OrdinalIgnoreCase) &&
+        commandText.Contains("FOR UPDATE", StringComparison.OrdinalIgnoreCase) &&
+        !commandText.Contains("ANY(", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsBatchedProductLockCommand(string commandText) =>
+        commandText.Contains(
+            "SELECT id FROM products",
+            StringComparison.OrdinalIgnoreCase) &&
+        commandText.Contains("FOR UPDATE", StringComparison.OrdinalIgnoreCase) &&
+        commandText.Contains("ANY(", StringComparison.OrdinalIgnoreCase);
 
     private sealed class SalesOrderConfirmationFailureInterceptor :
         SaveChangesInterceptor
