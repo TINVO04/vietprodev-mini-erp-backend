@@ -610,6 +610,130 @@ public sealed class SalesOrderApiTests
         Assert.Null(persistedOrder.CancelledAtUtc);
     }
 
+    [Fact]
+    public async Task Cancel_DraftOrder_ReturnsCancelledOrderWithoutChangingInventory()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var customer = await CreateCustomerAsync(client);
+        var product = await CreateProductAsync(client);
+        await SeedInventoryAsync(factory, product.Id, 10);
+        var createdOrder = await CreateSalesOrderAsync(client, customer.Id, product.Id, 2);
+
+        var response = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/cancel",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        Assert.NotNull(body);
+        Assert.True(body.Success);
+        Assert.Null(body.Errors);
+        var cancelledOrder = Assert.IsType<SalesOrderResponse>(body.Data);
+        Assert.Equal(SalesOrderStatus.Cancelled, cancelledOrder.Status);
+        Assert.Equal(PaymentStatus.Unpaid, cancelledOrder.PaymentStatus);
+        Assert.Null(cancelledOrder.ConfirmedAtUtc);
+        Assert.NotNull(cancelledOrder.CancelledAtUtc);
+        Assert.Equal(createdOrder.TotalAmount, cancelledOrder.TotalAmount);
+        await AssertInventoryQuantityAsync(factory, product.Id, 10);
+        await AssertStockTransactionCountAsync(factory, 0);
+
+        var detailResponse = await client.GetAsync($"/api/sales-orders/{createdOrder.Id}");
+        detailResponse.EnsureSuccessStatusCode();
+        var detailBody = await detailResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var persistedOrder = Assert.IsType<SalesOrderResponse>(detailBody?.Data);
+        Assert.Equal(SalesOrderStatus.Cancelled, persistedOrder.Status);
+        Assert.Equal(cancelledOrder.CancelledAtUtc, persistedOrder.CancelledAtUtc);
+    }
+
+    [Fact]
+    public async Task Cancel_MissingOrder_ReturnsUnifiedNotFound()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.PostAsync(
+            $"/api/sales-orders/{Guid.NewGuid()}/cancel",
+            content: null);
+
+        await AssertUnifiedNotFoundAsync(response);
+    }
+
+    [Fact]
+    public async Task Cancel_AlreadyCancelledOrder_ReturnsUnifiedConflictWithoutChangingInventory()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var customer = await CreateCustomerAsync(client);
+        var product = await CreateProductAsync(client);
+        await SeedInventoryAsync(factory, product.Id, 10);
+        var createdOrder = await CreateSalesOrderAsync(client, customer.Id, product.Id, 2);
+        var firstResponse = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/cancel",
+            content: null);
+        firstResponse.EnsureSuccessStatusCode();
+        var firstBody = await firstResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var firstCancellation = Assert.IsType<SalesOrderResponse>(firstBody?.Data);
+
+        var secondResponse = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/cancel",
+            content: null);
+
+        await AssertUnifiedConflictAsync(secondResponse);
+        await AssertInventoryQuantityAsync(factory, product.Id, 10);
+        await AssertStockTransactionCountAsync(factory, 0);
+
+        var detailResponse = await client.GetAsync($"/api/sales-orders/{createdOrder.Id}");
+        detailResponse.EnsureSuccessStatusCode();
+        var detailBody = await detailResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var persistedOrder = Assert.IsType<SalesOrderResponse>(detailBody?.Data);
+        Assert.Equal(SalesOrderStatus.Cancelled, persistedOrder.Status);
+        Assert.Null(persistedOrder.ConfirmedAtUtc);
+        Assert.Equal(firstCancellation.CancelledAtUtc, persistedOrder.CancelledAtUtc);
+    }
+
+    [Fact]
+    public async Task Cancel_ConfirmedOrder_ReturnsUnifiedConflictWithoutReversingInventory()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var customer = await CreateCustomerAsync(client);
+        var product = await CreateProductAsync(client);
+        await SeedInventoryAsync(factory, product.Id, 10);
+        var createdOrder = await CreateSalesOrderAsync(client, customer.Id, product.Id, 2);
+        var confirmResponse = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/confirm",
+            content: null);
+        confirmResponse.EnsureSuccessStatusCode();
+        var confirmBody = await confirmResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var confirmedOrder = Assert.IsType<SalesOrderResponse>(confirmBody?.Data);
+
+        var response = await client.PostAsync(
+            $"/api/sales-orders/{createdOrder.Id}/cancel",
+            content: null);
+
+        await AssertUnifiedConflictAsync(response);
+        await AssertInventoryQuantityAsync(factory, product.Id, 8);
+        await AssertSingleExportTransactionAsync(
+            factory,
+            product.Id,
+            2,
+            createdOrder.Id);
+
+        var detailResponse = await client.GetAsync($"/api/sales-orders/{createdOrder.Id}");
+        detailResponse.EnsureSuccessStatusCode();
+        var detailBody = await detailResponse.Content
+            .ReadFromJsonAsync<ApiResponse<SalesOrderResponse>>();
+        var persistedOrder = Assert.IsType<SalesOrderResponse>(detailBody?.Data);
+        Assert.Equal(SalesOrderStatus.Confirmed, persistedOrder.Status);
+        Assert.Equal(confirmedOrder.ConfirmedAtUtc, persistedOrder.ConfirmedAtUtc);
+        Assert.Null(persistedOrder.CancelledAtUtc);
+    }
+
     private static async Task AssertUnifiedNotFoundAsync(HttpResponseMessage response)
     {
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
