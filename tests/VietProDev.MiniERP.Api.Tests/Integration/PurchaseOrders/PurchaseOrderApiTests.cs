@@ -360,6 +360,76 @@ public sealed class PurchaseOrderApiTests
     }
 
     [Fact]
+    public async Task Create_MissingSupplier_ReturnsUnifiedNotFoundWithoutPersistingOrder()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var product = await CreateProductAsync(client);
+        var request = new CreatePurchaseOrderRequest(
+            Guid.NewGuid(),
+            [new CreatePurchaseOrderItemRequest(product.Id, 2, 12.50m)]);
+
+        var response = await client.PostAsJsonAsync("/api/purchase-orders", request);
+
+        await AssertUnifiedNotFoundAsync(response);
+        await AssertNoPurchaseOrdersOrStockTransactionsAsync(client);
+    }
+
+    [Fact]
+    public async Task Create_InactiveSupplier_ReturnsUnifiedNotFoundWithoutPersistingOrder()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var product = await CreateProductAsync(client);
+        var deactivationResponse = await client.DeleteAsync($"/api/suppliers/{supplier.Id}");
+        deactivationResponse.EnsureSuccessStatusCode();
+        var request = new CreatePurchaseOrderRequest(
+            supplier.Id,
+            [new CreatePurchaseOrderItemRequest(product.Id, 2, 12.50m)]);
+
+        var response = await client.PostAsJsonAsync("/api/purchase-orders", request);
+
+        await AssertUnifiedNotFoundAsync(response);
+        await AssertNoPurchaseOrdersOrStockTransactionsAsync(client);
+    }
+
+    [Fact]
+    public async Task Create_MissingProduct_ReturnsUnifiedNotFoundWithoutPersistingOrder()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var request = new CreatePurchaseOrderRequest(
+            supplier.Id,
+            [new CreatePurchaseOrderItemRequest(Guid.NewGuid(), 2, 12.50m)]);
+
+        var response = await client.PostAsJsonAsync("/api/purchase-orders", request);
+
+        await AssertUnifiedNotFoundAsync(response);
+        await AssertNoPurchaseOrdersOrStockTransactionsAsync(client);
+    }
+
+    [Fact]
+    public async Task Create_InactiveProduct_ReturnsUnifiedNotFoundWithoutPersistingOrder()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var product = await CreateProductAsync(client);
+        var deactivationResponse = await client.DeleteAsync($"/api/products/{product.Id}");
+        deactivationResponse.EnsureSuccessStatusCode();
+        var request = new CreatePurchaseOrderRequest(
+            supplier.Id,
+            [new CreatePurchaseOrderItemRequest(product.Id, 2, 12.50m)]);
+
+        var response = await client.PostAsJsonAsync("/api/purchase-orders", request);
+
+        await AssertUnifiedNotFoundAsync(response);
+        await AssertNoPurchaseOrdersOrStockTransactionsAsync(client);
+    }
+
+    [Fact]
     public async Task Create_NullItem_ReturnsUnifiedBadRequest()
     {
         await using var factory = new MiniErpApiFactory();
@@ -498,6 +568,33 @@ public sealed class PurchaseOrderApiTests
         Assert.False(body.Success);
         Assert.Null(body.Data);
         Assert.Null(body.Errors);
+    }
+
+    private static async Task AssertUnifiedNotFoundAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Null(body.Errors);
+    }
+
+    private static async Task AssertNoPurchaseOrdersOrStockTransactionsAsync(HttpClient client)
+    {
+        var ordersResponse = await client.GetAsync("/api/purchase-orders");
+        ordersResponse.EnsureSuccessStatusCode();
+        var ordersBody = await ordersResponse.Content
+            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<PurchaseOrderResponse>>>();
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<PurchaseOrderResponse>>(
+            ordersBody?.Data));
+
+        var transactionsResponse = await client.GetAsync("/api/inventory/transactions");
+        transactionsResponse.EnsureSuccessStatusCode();
+        var transactionsBody = await transactionsResponse.Content
+            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<StockTransactionResponse>>>();
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<StockTransactionResponse>>(
+            transactionsBody?.Data));
     }
 
     private static async Task<PurchaseOrderResponse> CreatePurchaseOrderAsync(
