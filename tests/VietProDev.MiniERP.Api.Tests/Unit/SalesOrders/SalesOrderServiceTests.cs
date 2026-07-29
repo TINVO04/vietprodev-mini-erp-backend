@@ -674,6 +674,98 @@ public sealed class SalesOrderServiceTests
         Assert.Single(await dbContext.StockTransactions.ToListAsync());
     }
 
+    [Fact]
+    public async Task CancelAsync_DraftOrder_CancelsWithoutChangingInventoryOrTransactions()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            inventoryQuantity: 5);
+        var order = CreateOrder(customer, product, DateTimeOffset.UtcNow.AddMinutes(-1));
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var updatedAtUtcBeforeCancellation = order.UpdatedAtUtc;
+        var service = CreateService(dbContext);
+
+        var result = await service.CancelAsync(order.Id);
+
+        Assert.Equal(SalesOrderStatus.Cancelled, result.Status);
+        Assert.NotNull(result.CancelledAtUtc);
+        Assert.Null(result.ConfirmedAtUtc);
+        Assert.True(result.UpdatedAtUtc >= updatedAtUtcBeforeCancellation);
+        Assert.Equal(customer.Name, result.CustomerName);
+        Assert.Single(result.Items);
+        Assert.Equal(product.Id, result.Items[0].ProductId);
+        Assert.Equal(5, (await dbContext.Inventory.SingleAsync()).Quantity);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CancelAsync_MissingOrder_ThrowsNotFoundException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+
+        var exception = await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.CancelAsync(Guid.NewGuid()));
+
+        Assert.StartsWith("Sales order", exception.Message);
+    }
+
+    [Theory]
+    [InlineData(SalesOrderStatus.Confirmed)]
+    [InlineData(SalesOrderStatus.Cancelled)]
+    public async Task CancelAsync_NonDraftOrder_ThrowsConflictWithoutChangingInventoryOrTransactions(
+        SalesOrderStatus status)
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            inventoryQuantity: 5);
+        var order = CreateOrder(customer, product, DateTimeOffset.UtcNow);
+        order.Status = status;
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<ConflictException>(() => service.CancelAsync(order.Id));
+
+        Assert.Equal(status, order.Status);
+        Assert.Null(order.CancelledAtUtc);
+        Assert.Equal(5, (await dbContext.Inventory.SingleAsync()).Quantity);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CancelAsync_DraftOrderWithInactiveProduct_CancelsWithoutChangingInventory()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            isActive: false,
+            inventoryQuantity: 5);
+        var order = CreateOrder(customer, product, DateTimeOffset.UtcNow);
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var result = await service.CancelAsync(order.Id);
+
+        Assert.Equal(SalesOrderStatus.Cancelled, result.Status);
+        Assert.Equal(product.Name, result.Items.Single().ProductName);
+        Assert.Equal(5, (await dbContext.Inventory.SingleAsync()).Quantity);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
     private static CreateSalesOrderRequest CreateRequest(
         Guid customerId,
         Guid productId,

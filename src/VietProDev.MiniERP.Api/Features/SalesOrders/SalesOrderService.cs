@@ -256,6 +256,56 @@ public sealed class SalesOrderService(
         }
     }
 
+    public async Task<SalesOrderResponse> CancelAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+
+        try
+        {
+            await LockSalesOrderAsync(id, cancellationToken);
+            var order = await dbContext.SalesOrders
+                .Include(salesOrder => salesOrder.Customer)
+                .Include(salesOrder => salesOrder.Items)
+                    .ThenInclude(item => item.Product)
+                .SingleOrDefaultAsync(salesOrder => salesOrder.Id == id, cancellationToken)
+                ?? throw new NotFoundException($"Sales order '{id}' was not found.");
+
+            EnsureOrderCanBeCancelled(order);
+
+            var now = DateTimeOffset.UtcNow;
+            order.Status = SalesOrderStatus.Cancelled;
+            order.CancelledAtUtc = now;
+            order.UpdatedAtUtc = now;
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            logger.LogInformation(
+                "Sales order {SalesOrderId} with number {OrderNumber} was cancelled.",
+                order.Id,
+                order.OrderNumber);
+
+            return MapToResponse(
+                order,
+                order.Customer,
+                order.Items.ToDictionary(item => item.ProductId, item => item.Product));
+        }
+        catch
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+
+            throw;
+        }
+    }
+
     private async Task<Customer> GetActiveCustomerAsync(
         Guid customerId,
         CancellationToken cancellationToken)
@@ -342,6 +392,15 @@ public sealed class SalesOrderService(
         {
             throw new ConflictException(
                 $"Sales order '{order.Id}' cannot be confirmed from status '{order.Status}'.");
+        }
+    }
+
+    private static void EnsureOrderCanBeCancelled(SalesOrder order)
+    {
+        if (order.Status != SalesOrderStatus.Draft)
+        {
+            throw new ConflictException(
+                $"Sales order '{order.Id}' cannot be cancelled from status '{order.Status}'.");
         }
     }
 
