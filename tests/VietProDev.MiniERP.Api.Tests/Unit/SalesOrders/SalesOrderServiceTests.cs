@@ -429,6 +429,251 @@ public sealed class SalesOrderServiceTests
         Assert.StartsWith("Sales order", exception.Message);
     }
 
+    [Fact]
+    public async Task ConfirmAsync_DraftOrder_ExportsInventoryAndCreatesReferencedTransaction()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            inventoryQuantity: 5);
+        var order = CreateOrder(customer, product, DateTimeOffset.UtcNow.AddMinutes(-1));
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var updatedAtUtcBeforeConfirmation = order.UpdatedAtUtc;
+        var service = CreateService(dbContext);
+
+        var result = await service.ConfirmAsync(order.Id);
+
+        Assert.Equal(SalesOrderStatus.Confirmed, result.Status);
+        Assert.NotNull(result.ConfirmedAtUtc);
+        Assert.Null(result.CancelledAtUtc);
+        Assert.True(result.UpdatedAtUtc >= updatedAtUtcBeforeConfirmation);
+        Assert.Equal(3, (await dbContext.Inventory.SingleAsync()).Quantity);
+        var transaction = await dbContext.StockTransactions.SingleAsync();
+        Assert.Equal(StockTransactionType.Export, transaction.Type);
+        Assert.Equal(2, transaction.Quantity);
+        Assert.Equal("SALES_ORDER", transaction.ReferenceType);
+        Assert.Equal(order.Id, transaction.ReferenceId);
+        Assert.Contains(order.OrderNumber, transaction.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_MultipleItems_ExportsEveryInventoryAndCreatesTransactionPerItem()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var firstProduct = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            inventoryQuantity: 5);
+        var secondProduct = await SeedProductAsync(
+            dbContext,
+            "MOUSE-001",
+            "Mouse",
+            inventoryQuantity: 8);
+        var order = CreateOrder(customer, firstProduct, DateTimeOffset.UtcNow);
+        order.Items.Add(new SalesOrderItem
+        {
+            Id = Guid.NewGuid(),
+            ProductId = secondProduct.Id,
+            Quantity = 3,
+            UnitPrice = 10,
+            LineTotal = 30
+        });
+        order.TotalAmount += 30;
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var result = await service.ConfirmAsync(order.Id);
+
+        var inventoryByProductId = await dbContext.Inventory.ToDictionaryAsync(
+            inventory => inventory.ProductId,
+            inventory => inventory.Quantity);
+        Assert.Equal(3, inventoryByProductId[firstProduct.Id]);
+        Assert.Equal(5, inventoryByProductId[secondProduct.Id]);
+        Assert.Equal(2, result.Items.Count);
+        var transactions = await dbContext.StockTransactions
+            .OrderBy(transaction => transaction.ProductId)
+            .ToListAsync();
+        Assert.Equal(2, transactions.Count);
+        Assert.All(transactions, transaction =>
+        {
+            Assert.Equal(StockTransactionType.Export, transaction.Type);
+            Assert.Equal("SALES_ORDER", transaction.ReferenceType);
+            Assert.Equal(order.Id, transaction.ReferenceId);
+        });
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_MissingOrder_ThrowsNotFoundException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+
+        var exception = await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.ConfirmAsync(Guid.NewGuid()));
+
+        Assert.StartsWith("Sales order", exception.Message);
+    }
+
+    [Theory]
+    [InlineData(SalesOrderStatus.Confirmed)]
+    [InlineData(SalesOrderStatus.Cancelled)]
+    public async Task ConfirmAsync_NonDraftOrder_ThrowsConflictWithoutExportingAgain(
+        SalesOrderStatus status)
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            inventoryQuantity: 5);
+        var order = CreateOrder(customer, product, DateTimeOffset.UtcNow);
+        order.Status = status;
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<ConflictException>(() => service.ConfirmAsync(order.Id));
+
+        Assert.Equal(5, (await dbContext.Inventory.SingleAsync()).Quantity);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_InactiveProduct_ThrowsNotFoundWithoutChangingOrderOrInventory()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            isActive: false,
+            inventoryQuantity: 5);
+        var order = CreateOrder(customer, product, DateTimeOffset.UtcNow);
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<NotFoundException>(() => service.ConfirmAsync(order.Id));
+
+        Assert.Equal(SalesOrderStatus.Draft, order.Status);
+        Assert.Null(order.ConfirmedAtUtc);
+        Assert.Equal(5, (await dbContext.Inventory.SingleAsync()).Quantity);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_MissingInventory_ThrowsConflictWithoutChangingOrder()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var order = CreateOrder(customer, product, DateTimeOffset.UtcNow);
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var exception = await Assert.ThrowsAsync<ConflictException>(() =>
+            service.ConfirmAsync(order.Id));
+
+        Assert.Contains("Insufficient inventory", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(SalesOrderStatus.Draft, order.Status);
+        Assert.Null(order.ConfirmedAtUtc);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_InsufficientInventory_ThrowsConflictWithoutChangingInventory()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            inventoryQuantity: 1.999m);
+        var order = CreateOrder(customer, product, DateTimeOffset.UtcNow);
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<ConflictException>(() => service.ConfirmAsync(order.Id));
+
+        Assert.Equal(SalesOrderStatus.Draft, order.Status);
+        Assert.Equal(1.999m, (await dbContext.Inventory.SingleAsync()).Quantity);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_OneInsufficientItem_DoesNotPartiallyExportOtherInventory()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var availableProduct = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            inventoryQuantity: 10);
+        var insufficientProduct = await SeedProductAsync(
+            dbContext,
+            "MOUSE-001",
+            "Mouse",
+            inventoryQuantity: 1);
+        var order = CreateOrder(customer, availableProduct, DateTimeOffset.UtcNow);
+        order.Items.Add(new SalesOrderItem
+        {
+            Id = Guid.NewGuid(),
+            ProductId = insufficientProduct.Id,
+            Quantity = 2,
+            UnitPrice = 10,
+            LineTotal = 20
+        });
+        order.TotalAmount += 20;
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<ConflictException>(() => service.ConfirmAsync(order.Id));
+
+        var inventoryByProductId = await dbContext.Inventory.ToDictionaryAsync(
+            inventory => inventory.ProductId,
+            inventory => inventory.Quantity);
+        Assert.Equal(10, inventoryByProductId[availableProduct.Id]);
+        Assert.Equal(1, inventoryByProductId[insufficientProduct.Id]);
+        Assert.Equal(SalesOrderStatus.Draft, order.Status);
+        Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_RepeatedConfirmation_DoesNotDoubleExport()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(
+            dbContext,
+            "LAPTOP-001",
+            "Laptop",
+            inventoryQuantity: 5);
+        var order = CreateOrder(customer, product, DateTimeOffset.UtcNow);
+        dbContext.SalesOrders.Add(order);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        await service.ConfirmAsync(order.Id);
+        await Assert.ThrowsAsync<ConflictException>(() => service.ConfirmAsync(order.Id));
+
+        Assert.Equal(3, (await dbContext.Inventory.SingleAsync()).Quantity);
+        Assert.Single(await dbContext.StockTransactions.ToListAsync());
+    }
+
     private static CreateSalesOrderRequest CreateRequest(
         Guid customerId,
         Guid productId,

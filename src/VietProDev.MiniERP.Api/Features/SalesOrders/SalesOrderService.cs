@@ -14,6 +14,7 @@ public sealed class SalesOrderService(
     AppDbContext dbContext,
     ILogger<SalesOrderService> logger)
 {
+    private const string SalesOrderReferenceType = "SALES_ORDER";
     private const decimal MaximumMoney = 9_999_999_999_999_999.99m;
 
     public async Task<SalesOrderResponse> CreateAsync(
@@ -174,6 +175,87 @@ public sealed class SalesOrderService(
             ?? throw new NotFoundException($"Sales order '{id}' was not found.");
     }
 
+    public async Task<SalesOrderResponse> ConfirmAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+
+        try
+        {
+            await LockSalesOrderAsync(id, cancellationToken);
+            var order = await dbContext.SalesOrders
+                .Include(salesOrder => salesOrder.Customer)
+                .Include(salesOrder => salesOrder.Items)
+                .SingleOrDefaultAsync(salesOrder => salesOrder.Id == id, cancellationToken)
+                ?? throw new NotFoundException($"Sales order '{id}' was not found.");
+
+            EnsureOrderCanBeConfirmed(order);
+
+            var productIds = order.Items
+                .Select(item => item.ProductId)
+                .Distinct()
+                .Order()
+                .ToArray();
+            await LockProductsAsync(productIds, cancellationToken);
+            var products = await dbContext.Products
+                .AsNoTracking()
+                .Where(product => productIds.Contains(product.Id) && product.IsActive)
+                .OrderBy(product => product.Id)
+                .ToListAsync(cancellationToken);
+            EnsureAllProductsWereFound(productIds, products);
+            await EnsureInventoryCanBeExportedForNonRelationalAsync(
+                order.Items,
+                cancellationToken);
+
+            var now = DateTimeOffset.UtcNow;
+            foreach (var item in order.Items.OrderBy(item => item.ProductId))
+            {
+                await ExportInventoryAsync(item.ProductId, item.Quantity, now, cancellationToken);
+                dbContext.StockTransactions.Add(new StockTransaction
+                {
+                    Id = Guid.NewGuid(),
+                    ProductId = item.ProductId,
+                    Type = StockTransactionType.Export,
+                    Quantity = item.Quantity,
+                    Reason = $"Sales order {order.OrderNumber} confirmed.",
+                    ReferenceType = SalesOrderReferenceType,
+                    ReferenceId = order.Id,
+                    CreatedAtUtc = now
+                });
+            }
+
+            order.Status = SalesOrderStatus.Confirmed;
+            order.ConfirmedAtUtc = now;
+            order.UpdatedAtUtc = now;
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            logger.LogInformation(
+                "Sales order {SalesOrderId} with number {OrderNumber} was confirmed.",
+                order.Id,
+                order.OrderNumber);
+
+            return MapToResponse(
+                order,
+                order.Customer,
+                products.ToDictionary(product => product.Id));
+        }
+        catch
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+
+            throw;
+        }
+    }
+
     private async Task<Customer> GetActiveCustomerAsync(
         Guid customerId,
         CancellationToken cancellationToken)
@@ -253,6 +335,117 @@ public sealed class SalesOrderService(
             }
         }
     }
+
+    private static void EnsureOrderCanBeConfirmed(SalesOrder order)
+    {
+        if (order.Status != SalesOrderStatus.Draft)
+        {
+            throw new ConflictException(
+                $"Sales order '{order.Id}' cannot be confirmed from status '{order.Status}'.");
+        }
+    }
+
+    private async Task EnsureInventoryCanBeExportedForNonRelationalAsync(
+        ICollection<SalesOrderItem> items,
+        CancellationToken cancellationToken)
+    {
+        if (dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        var productIds = items.Select(item => item.ProductId).ToArray();
+        var inventoryByProductId = await dbContext.Inventory
+            .Where(inventory => productIds.Contains(inventory.ProductId))
+            .ToDictionaryAsync(
+                inventory => inventory.ProductId,
+                inventory => inventory.Quantity,
+                cancellationToken);
+
+        foreach (var item in items)
+        {
+            if (!inventoryByProductId.TryGetValue(item.ProductId, out var availableQuantity)
+                || availableQuantity < item.Quantity)
+            {
+                throw CreateInsufficientInventoryException(item.ProductId);
+            }
+        }
+    }
+
+    private async Task ExportInventoryAsync(
+        Guid productId,
+        decimal quantity,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (dbContext.Database.IsRelational())
+        {
+            var affectedRows = await dbContext.Inventory
+                .Where(inventory =>
+                    inventory.ProductId == productId
+                    && inventory.Quantity >= quantity)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(
+                            inventory => inventory.Quantity,
+                            inventory => inventory.Quantity - quantity)
+                        .SetProperty(inventory => inventory.UpdatedAtUtc, now),
+                    cancellationToken);
+
+            if (affectedRows == 0)
+            {
+                throw CreateInsufficientInventoryException(productId);
+            }
+
+            return;
+        }
+
+        var inventory = await dbContext.Inventory
+            .SingleOrDefaultAsync(item => item.ProductId == productId, cancellationToken);
+        if (inventory is null || inventory.Quantity < quantity)
+        {
+            throw CreateInsufficientInventoryException(productId);
+        }
+
+        inventory.Quantity -= quantity;
+        inventory.UpdatedAtUtc = now;
+    }
+
+    private async Task LockSalesOrderAsync(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM sales_orders WHERE id = {id} FOR UPDATE",
+            cancellationToken);
+    }
+
+    private async Task LockProductsAsync(
+        IReadOnlyList<Guid> productIds,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        var orderedProductIds = productIds
+            .Distinct()
+            .Order()
+            .ToArray();
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM products WHERE id = ANY({orderedProductIds}) ORDER BY id FOR UPDATE",
+            cancellationToken);
+    }
+
+    private static ConflictException CreateInsufficientInventoryException(Guid productId) =>
+        new($"Insufficient inventory for product '{productId}'.");
 
     private static decimal CalculateLineTotal(
         CreateSalesOrderItemRequest item,
