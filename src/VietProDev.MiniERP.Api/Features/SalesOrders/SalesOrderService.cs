@@ -12,7 +12,7 @@ namespace VietProDev.MiniERP.Api.Features.SalesOrders;
 
 public sealed class SalesOrderService(
     AppDbContext dbContext,
-    ILogger<SalesOrderService> logger)
+    ILogger<SalesOrderService> logger) : ISalesOrderService
 {
     private const string SalesOrderReferenceType = "SALES_ORDER";
     private const decimal MaximumMoney = 9_999_999_999_999_999.99m;
