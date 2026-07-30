@@ -176,6 +176,76 @@ public sealed class PaymentServiceTests
         Assert.Null(payment.Note);
     }
 
+    [Fact]
+    public async Task GetAllAsync_MissingSalesOrder_ThrowsNotFoundException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+
+        var exception = await Assert.ThrowsAsync<NotFoundException>(
+            () => service.GetAllAsync(Guid.NewGuid()));
+
+        Assert.Contains("was not found", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GetAllAsync_OrderWithoutPayments_ReturnsEmptyList()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var order = await SeedOrderAsync(dbContext);
+        var service = CreateService(dbContext);
+
+        var result = await service.GetAllAsync(order.Id);
+
+        Assert.Empty(result);
+    }
+
+    [Fact]
+    public async Task GetAllAsync_PaymentsExist_ReturnsProjectedStableOrder()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var order = await SeedOrderAsync(dbContext);
+        var paidAtUtc = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var firstPayment = await SeedPaymentAsync(
+            dbContext,
+            order.Id,
+            20,
+            paidAtUtc,
+            paidAtUtc,
+            new Guid("00000000-0000-0000-0000-000000000001"),
+            PaymentMethod.BankTransfer,
+            "REF-FIRST",
+            "First payment");
+        var secondPayment = await SeedPaymentAsync(
+            dbContext,
+            order.Id,
+            30,
+            paidAtUtc,
+            paidAtUtc,
+            new Guid("00000000-0000-0000-0000-000000000002"),
+            PaymentMethod.Other,
+            "REF-SECOND",
+            "Second payment");
+        var laterPayment = await SeedPaymentAsync(
+            dbContext,
+            order.Id,
+            50,
+            paidAtUtc.AddMinutes(1),
+            paidAtUtc.AddMinutes(1));
+        var service = CreateService(dbContext);
+
+        var result = await service.GetAllAsync(order.Id);
+
+        Assert.Equal([firstPayment.Id, secondPayment.Id, laterPayment.Id], result.Select(item => item.Id));
+        Assert.Equal(order.Id, result[0].SalesOrderId);
+        Assert.Equal(20, result[0].Amount);
+        Assert.Equal(PaymentMethod.BankTransfer, result[0].Method);
+        Assert.Equal("REF-FIRST", result[0].ReferenceNumber);
+        Assert.Equal("First payment", result[0].Note);
+        Assert.Equal(firstPayment.PaidAtUtc, result[0].PaidAtUtc);
+        Assert.Equal(firstPayment.CreatedAtUtc, result[0].CreatedAtUtc);
+    }
+
     private static PaymentService CreateService(AppDbContext dbContext) =>
         new(dbContext, NullLogger<PaymentService>.Instance);
 
@@ -216,17 +286,25 @@ public sealed class PaymentServiceTests
     private static async Task<Payment> SeedPaymentAsync(
         AppDbContext dbContext,
         Guid salesOrderId,
-        decimal amount)
+        decimal amount,
+        DateTimeOffset? paidAtUtc = null,
+        DateTimeOffset? createdAtUtc = null,
+        Guid? id = null,
+        PaymentMethod method = PaymentMethod.Cash,
+        string? referenceNumber = null,
+        string? note = null)
     {
         var now = DateTimeOffset.UtcNow.AddSeconds(-1);
         var payment = new Payment
         {
-            Id = Guid.NewGuid(),
+            Id = id ?? Guid.NewGuid(),
             SalesOrderId = salesOrderId,
             Amount = amount,
-            Method = PaymentMethod.Cash,
-            PaidAtUtc = now,
-            CreatedAtUtc = now
+            Method = method,
+            ReferenceNumber = referenceNumber,
+            Note = note,
+            PaidAtUtc = paidAtUtc ?? now,
+            CreatedAtUtc = createdAtUtc ?? now
         };
 
         dbContext.Payments.Add(payment);
