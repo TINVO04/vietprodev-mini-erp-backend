@@ -30,7 +30,10 @@ public sealed class PaymentsController(IPaymentService paymentService) : Control
             payment,
             "Payment created successfully.");
 
-        return StatusCode(StatusCodes.Status201Created, response);
+        return CreatedAtAction(
+            nameof(GetById),
+            new { salesOrderId, id = payment.Id },
+            response);
     }
 
     [HttpGet]
@@ -47,5 +50,23 @@ public sealed class PaymentsController(IPaymentService paymentService) : Control
         return Ok(ApiResponse<IReadOnlyList<PaymentResponse>>.SuccessResult(
             payments,
             "Payments retrieved successfully."));
+    }
+
+    [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(ApiResponse<PaymentResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ApiResponse<PaymentResponse>>> GetById(
+        [FromRoute] Guid salesOrderId,
+        [FromRoute] Guid id,
+        CancellationToken cancellationToken)
+    {
+        var payment = await paymentService.GetByIdAsync(
+            salesOrderId,
+            id,
+            cancellationToken);
+
+        return Ok(ApiResponse<PaymentResponse>.SuccessResult(
+            payment,
+            "Payment retrieved successfully."));
     }
 }

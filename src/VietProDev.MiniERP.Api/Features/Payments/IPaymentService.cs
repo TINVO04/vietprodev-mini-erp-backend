@@ -12,4 +12,9 @@ public interface IPaymentService
     Task<IReadOnlyList<PaymentResponse>> GetAllAsync(
         Guid salesOrderId,
         CancellationToken cancellationToken = default);
+
+    Task<PaymentResponse> GetByIdAsync(
+        Guid salesOrderId,
+        Guid id,
+        CancellationToken cancellationToken = default);
 }

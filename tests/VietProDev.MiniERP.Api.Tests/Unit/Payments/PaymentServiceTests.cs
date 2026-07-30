@@ -246,6 +246,53 @@ public sealed class PaymentServiceTests
         Assert.Equal(firstPayment.CreatedAtUtc, result[0].CreatedAtUtc);
     }
 
+    [Fact]
+    public async Task GetByIdAsync_ExistingPayment_ReturnsMappedPayment()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var order = await SeedOrderAsync(dbContext);
+        var payment = await SeedPaymentAsync(
+            dbContext,
+            order.Id,
+            25,
+            DateTimeOffset.UtcNow,
+            DateTimeOffset.UtcNow,
+            method: PaymentMethod.BankTransfer,
+            referenceNumber: "REF-001",
+            note: "Customer payment");
+        var service = CreateService(dbContext);
+
+        var result = await service.GetByIdAsync(order.Id, payment.Id);
+
+        Assert.Equal(payment.Id, result.Id);
+        Assert.Equal(order.Id, result.SalesOrderId);
+        Assert.Equal(payment.Amount, result.Amount);
+        Assert.Equal(payment.Method, result.Method);
+        Assert.Equal(payment.ReferenceNumber, result.ReferenceNumber);
+        Assert.Equal(payment.Note, result.Note);
+        Assert.Equal(payment.PaidAtUtc, result.PaidAtUtc);
+        Assert.Equal(payment.CreatedAtUtc, result.CreatedAtUtc);
+    }
+
+    [Fact]
+    public async Task GetByIdAsync_MissingPaymentOrWrongOrder_ThrowsNotFoundException()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var order = await SeedOrderAsync(dbContext);
+        var payment = await SeedPaymentAsync(
+            dbContext,
+            order.Id,
+            25,
+            DateTimeOffset.UtcNow,
+            DateTimeOffset.UtcNow);
+        var service = CreateService(dbContext);
+
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.GetByIdAsync(order.Id, Guid.NewGuid()));
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            service.GetByIdAsync(Guid.NewGuid(), payment.Id));
+    }
+
     private static PaymentService CreateService(AppDbContext dbContext) =>
         new(dbContext, NullLogger<PaymentService>.Instance);
 

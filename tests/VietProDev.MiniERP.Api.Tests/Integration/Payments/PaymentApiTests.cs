@@ -13,15 +13,21 @@ namespace VietProDev.MiniERP.Api.Tests.Integration.Payments;
 public sealed class PaymentApiTests
 {
     [Theory]
-    [InlineData("GET")]
-    [InlineData("POST")]
-    public async Task PaymentEndpoint_WithoutToken_ReturnsUnifiedUnauthorized(string method)
+    [InlineData("GET", false)]
+    [InlineData("GET", true)]
+    [InlineData("POST", false)]
+    public async Task PaymentEndpoint_WithoutToken_ReturnsUnifiedUnauthorized(
+        string method,
+        bool includePaymentId)
     {
         await using var factory = new MiniErpApiFactory();
         using var client = factory.CreateClient();
+        var salesOrderId = Guid.NewGuid();
         using var request = new HttpRequestMessage(
             new HttpMethod(method),
-            PaymentsUrl(Guid.NewGuid()));
+            includePaymentId
+                ? PaymentUrl(salesOrderId, Guid.NewGuid())
+                : PaymentsUrl(salesOrderId));
 
         if (method == "POST")
         {
@@ -61,6 +67,9 @@ public sealed class PaymentApiTests
         Assert.True(body.Success);
         Assert.Null(body.Errors);
         var payment = Assert.IsType<PaymentResponse>(body.Data);
+        Assert.Equal(
+            PaymentUrl(order.Id, payment.Id),
+            response.Headers.Location?.AbsolutePath);
         Assert.Equal(order.Id, payment.SalesOrderId);
         Assert.Equal(40, payment.Amount);
         Assert.Equal(PaymentMethod.BankTransfer, payment.Method);
@@ -120,6 +129,48 @@ public sealed class PaymentApiTests
         var payments = Assert.IsAssignableFrom<IReadOnlyList<PaymentResponse>>(body.Data);
         Assert.Equal([firstPayment.Id, secondPayment.Id], payments.Select(payment => payment.Id));
         Assert.Equal(["REF-001", "REF-002"], payments.Select(payment => payment.ReferenceNumber));
+    }
+
+    [Fact]
+    public async Task GetById_ExistingPayment_ReturnsUnifiedPayment()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateAuthenticatedClient();
+        var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
+        var createResponse = await client.PostAsJsonAsync(
+            PaymentsUrl(order.Id),
+            CreateRequest(25, PaymentMethod.BankTransfer, "REF-001"));
+        var createdPayment = await ReadPaymentAsync(createResponse);
+
+        var response = await client.GetAsync(PaymentUrl(order.Id, createdPayment.Id));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<PaymentResponse>>();
+        Assert.NotNull(body);
+        Assert.True(body.Success);
+        Assert.Null(body.Errors);
+        var payment = Assert.IsType<PaymentResponse>(body.Data);
+        Assert.Equal(createdPayment, payment);
+    }
+
+    [Fact]
+    public async Task GetById_MissingPaymentOrWrongOrder_ReturnsUnifiedNotFound()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateAuthenticatedClient();
+        var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
+        var createResponse = await client.PostAsJsonAsync(
+            PaymentsUrl(order.Id),
+            CreateRequest(25));
+        var createdPayment = await ReadPaymentAsync(createResponse);
+
+        var missingPaymentResponse = await client.GetAsync(
+            PaymentUrl(order.Id, Guid.NewGuid()));
+        var wrongOrderResponse = await client.GetAsync(
+            PaymentUrl(Guid.NewGuid(), createdPayment.Id));
+
+        await AssertUnifiedFailureAsync(missingPaymentResponse, HttpStatusCode.NotFound);
+        await AssertUnifiedFailureAsync(wrongOrderResponse, HttpStatusCode.NotFound);
     }
 
     [Fact]
@@ -309,6 +360,9 @@ public sealed class PaymentApiTests
 
     private static string PaymentsUrl(Guid salesOrderId) =>
         $"/api/sales-orders/{salesOrderId}/payments";
+
+    private static string PaymentUrl(Guid salesOrderId, Guid paymentId) =>
+        $"{PaymentsUrl(salesOrderId)}/{paymentId}";
 
     private static CreatePaymentRequest CreateRequest(
         decimal amount,

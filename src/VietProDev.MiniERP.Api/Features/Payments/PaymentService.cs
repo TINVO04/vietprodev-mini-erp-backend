@@ -112,6 +112,32 @@ public sealed class PaymentService(
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<PaymentResponse> GetByIdAsync(
+        Guid salesOrderId,
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        var payment = await dbContext.Payments
+            .AsNoTracking()
+            .Where(payment =>
+                payment.SalesOrderId == salesOrderId &&
+                payment.Id == id)
+            .Select(payment => new PaymentResponse(
+                payment.Id,
+                payment.SalesOrderId,
+                payment.Amount,
+                payment.Method,
+                payment.ReferenceNumber,
+                payment.Note,
+                payment.PaidAtUtc,
+                payment.CreatedAtUtc))
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return payment
+            ?? throw new NotFoundException(
+                $"Payment '{id}' was not found for sales order '{salesOrderId}'.");
+    }
+
     private static void EnsureOrderCanReceivePayment(SalesOrder order)
     {
         if (order.Status != SalesOrderStatus.Confirmed)

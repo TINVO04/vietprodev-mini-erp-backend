@@ -353,9 +353,10 @@ Chỉ dùng dữ liệu thử riêng khi kiểm tra thủ công. Không đưa co
 ```text
 POST /api/sales-orders/{salesOrderId}/payments
 GET  /api/sales-orders/{salesOrderId}/payments
+GET  /api/sales-orders/{salesOrderId}/payments/{paymentId}
 ```
 
-Cả hai Payment endpoints yêu cầu JWT Bearer token hợp lệ. Request không có token hoặc token không hợp lệ trả HTTP 401 theo unified API response; HTTP 403 được dùng khi endpoint có thêm authorization policy và user đã đăng nhập nhưng không đủ quyền. Role-based policy chi tiết được triển khai ở Challenge 10.
+Cả ba Payment endpoints yêu cầu JWT Bearer token hợp lệ. Request không có token hoặc token không hợp lệ trả HTTP 401 theo unified API response; HTTP 403 được dùng khi endpoint có thêm authorization policy và user đã đăng nhập nhưng không đủ quyền. Role-based policy chi tiết được triển khai ở Challenge 10.
 
 Payment ghi nhận số tiền Customer đã thanh toán cho một Sales Order. Chỉ Sales Order ở trạng thái `Confirmed` mới được nhận thanh toán. Một order `Draft`, `Cancelled`, đã `Paid` hoặc không tồn tại sẽ bị từ chối; tổng các Payment không được vượt `totalAmount` của order.
 
@@ -372,7 +373,7 @@ Ví dụ tạo Payment qua chuyển khoản ngân hàng:
 
 `amount` phải lớn hơn 0 và phù hợp PostgreSQL `numeric(18,2)`. `method` dùng các giá trị `1 = Cash`, `2 = BankTransfer`, `3 = Other`. `referenceNumber` là tùy chọn, tối đa 100 ký tự; `note` là tùy chọn, tối đa 500 ký tự. Backend trim hai chuỗi tùy chọn và chuyển chuỗi rỗng hoặc chỉ có khoảng trắng thành `null`. Payment ID, Sales Order ID và timestamps do backend gán.
 
-POST thành công trả HTTP 201 theo unified response:
+POST thành công trả HTTP 201, header `Location` trỏ đến canonical Payment resource `/api/sales-orders/{salesOrderId}/payments/{paymentId}`, và body dùng unified response:
 
 ```json
 {
@@ -392,7 +393,7 @@ POST thành công trả HTTP 201 theo unified response:
 }
 ```
 
-GET trả HTTP 200 và danh sách Payment của order theo thứ tự ổn định từ cũ đến mới: `paidAtUtc`, `createdAtUtc`, rồi `id`. Order tồn tại nhưng chưa có Payment trả danh sách rỗng; order không tồn tại trả HTTP 404.
+GET collection trả HTTP 200 và danh sách Payment của order theo thứ tự ổn định từ cũ đến mới: `paidAtUtc`, `createdAtUtc`, rồi `id`. GET theo `paymentId` trả một Payment thuộc đúng Sales Order; Payment không tồn tại hoặc thuộc Sales Order khác trả HTTP 404. Order tồn tại nhưng chưa có Payment trả danh sách rỗng; order không tồn tại trả HTTP 404.
 
 ### Vòng đời thanh toán
 
@@ -421,14 +422,15 @@ Row lock serialize các request cùng thanh toán cho một Sales Order. Nếu h
 
 ### Kiểm tra bằng Swagger
 
-1. Gọi POST hoặc GET Payment khi chưa Authorize; xác minh HTTP 401 theo unified response.
+1. Gọi POST, GET collection hoặc GET-by-id Payment khi chưa Authorize; xác minh HTTP 401 theo unified response.
 2. Register/Login một user thử, nhấn **Authorize** và nhập access token như hướng dẫn JWT ở trên.
 3. Tạo Sales Order, chuẩn bị đủ Inventory rồi confirm order.
-4. Gọi POST Payment với số tiền nhỏ hơn `totalAmount`; xác minh HTTP 201 và Sales Order chuyển từ `Unpaid` sang `Partial`.
-5. Gọi GET Payment; xác minh khoản thanh toán vừa tạo xuất hiện đúng amount, method, reference và timestamps.
-6. Gọi POST Payment với đúng số dư còn lại; xác minh Sales Order chuyển sang `Paid`.
-7. Thử thanh toán thêm, thanh toán vượt số dư hoặc thanh toán cho order Draft/Cancelled; xác minh HTTP 409 theo unified response.
-8. Dùng Sales Order ID không tồn tại; xác minh POST và GET đều trả HTTP 404.
+4. Gọi POST Payment với số tiền nhỏ hơn `totalAmount`; xác minh HTTP 201, header `Location` trỏ đúng Payment vừa tạo và Sales Order chuyển từ `Unpaid` sang `Partial`.
+5. Gọi GET collection; xác minh khoản thanh toán vừa tạo xuất hiện đúng amount, method, reference và timestamps.
+6. Gọi canonical URL trong header `Location`; xác minh GET-by-id trả đúng Payment. Thử Payment ID không tồn tại hoặc ghép Payment với Sales Order khác; xác minh HTTP 404.
+7. Gọi POST Payment với đúng số dư còn lại; xác minh Sales Order chuyển sang `Paid`.
+8. Thử thanh toán thêm, thanh toán vượt số dư hoặc thanh toán cho order Draft/Cancelled; xác minh HTTP 409 theo unified response.
+9. Dùng Sales Order ID không tồn tại; xác minh POST và GET đều trả HTTP 404.
 
 Chỉ dùng reference/note giả khi kiểm tra thủ công. Không đưa dữ liệu giao dịch thật, connection string, database password, JWT hoặc access token vào README, issue, Pull Request, log hay screenshot công khai.
 
