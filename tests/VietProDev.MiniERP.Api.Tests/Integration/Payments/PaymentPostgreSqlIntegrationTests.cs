@@ -1,6 +1,8 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Payments;
@@ -109,6 +111,176 @@ public sealed class PaymentPostgreSqlIntegrationTests
         }
     }
 
+    [PostgreSqlFact]
+    public async Task CreateAsync_ConcurrentPaymentsExceedTotal_OnlyOnePartialPaymentCommits()
+    {
+        var fixture = await SeedConfirmedOrderAsync(totalAmount: 100m);
+        var lockBarrier = new PaymentLockBarrierInterceptor(participantCount: 2);
+        using var timeoutCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        try
+        {
+            await using var firstDbContext = CreateDbContext(lockBarrier);
+            await using var secondDbContext = CreateDbContext(lockBarrier);
+            var firstService = new PaymentService(
+                firstDbContext,
+                NullLogger<PaymentService>.Instance);
+            var secondService = new PaymentService(
+                secondDbContext,
+                NullLogger<PaymentService>.Instance);
+            var startSignal = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var firstPaymentTask = CaptureExceptionAsync(async () =>
+            {
+                await startSignal.Task.WaitAsync(timeoutCancellation.Token);
+                await firstService.CreateAsync(
+                    fixture.SalesOrderId,
+                    new CreatePaymentRequest(
+                        60m,
+                        PaymentMethod.Cash,
+                        "PG-CONCURRENT-PARTIAL-1",
+                        null),
+                    timeoutCancellation.Token);
+            });
+            var secondPaymentTask = CaptureExceptionAsync(async () =>
+            {
+                await startSignal.Task.WaitAsync(timeoutCancellation.Token);
+                await secondService.CreateAsync(
+                    fixture.SalesOrderId,
+                    new CreatePaymentRequest(
+                        60m,
+                        PaymentMethod.BankTransfer,
+                        "PG-CONCURRENT-PARTIAL-2",
+                        null),
+                    timeoutCancellation.Token);
+            });
+
+            startSignal.SetResult();
+            var results = await Task.WhenAll(firstPaymentTask, secondPaymentTask);
+
+            Assert.Single(results, exception => exception is null);
+            Assert.Single(results, exception => exception is ConflictException);
+            Assert.Equal(2, lockBarrier.LockCommandCount);
+
+            await AssertPersistedPaymentStateAsync(
+                fixture.SalesOrderId,
+                PaymentStatus.Partial,
+                expectedPaidAmount: 60m,
+                expectedPaymentCount: 1,
+                timeoutCancellation.Token);
+        }
+        finally
+        {
+            lockBarrier.Release();
+            await CleanupAsync(fixture);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task CreateAsync_ConcurrentFinalPayments_OnlyOneCompletesOrder()
+    {
+        var fixture = await SeedConfirmedOrderAsync(
+            totalAmount: 100m,
+            existingPaidAmount: 60m);
+        var lockBarrier = new PaymentLockBarrierInterceptor(participantCount: 2);
+        using var timeoutCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        try
+        {
+            await using var firstDbContext = CreateDbContext(lockBarrier);
+            await using var secondDbContext = CreateDbContext(lockBarrier);
+            var firstService = new PaymentService(
+                firstDbContext,
+                NullLogger<PaymentService>.Instance);
+            var secondService = new PaymentService(
+                secondDbContext,
+                NullLogger<PaymentService>.Instance);
+            var startSignal = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var firstPaymentTask = CaptureExceptionAsync(async () =>
+            {
+                await startSignal.Task.WaitAsync(timeoutCancellation.Token);
+                await firstService.CreateAsync(
+                    fixture.SalesOrderId,
+                    new CreatePaymentRequest(
+                        40m,
+                        PaymentMethod.Cash,
+                        "PG-CONCURRENT-FINAL-1",
+                        null),
+                    timeoutCancellation.Token);
+            });
+            var secondPaymentTask = CaptureExceptionAsync(async () =>
+            {
+                await startSignal.Task.WaitAsync(timeoutCancellation.Token);
+                await secondService.CreateAsync(
+                    fixture.SalesOrderId,
+                    new CreatePaymentRequest(
+                        40m,
+                        PaymentMethod.BankTransfer,
+                        "PG-CONCURRENT-FINAL-2",
+                        null),
+                    timeoutCancellation.Token);
+            });
+
+            startSignal.SetResult();
+            var results = await Task.WhenAll(firstPaymentTask, secondPaymentTask);
+
+            Assert.Single(results, exception => exception is null);
+            Assert.Single(results, exception => exception is ConflictException);
+            Assert.Equal(2, lockBarrier.LockCommandCount);
+
+            await AssertPersistedPaymentStateAsync(
+                fixture.SalesOrderId,
+                PaymentStatus.Paid,
+                expectedPaidAmount: 100m,
+                expectedPaymentCount: 2,
+                timeoutCancellation.Token);
+        }
+        finally
+        {
+            lockBarrier.Release();
+            await CleanupAsync(fixture);
+        }
+    }
+
+    private static async Task<Exception?> CaptureExceptionAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
+    }
+
+    private static async Task AssertPersistedPaymentStateAsync(
+        Guid salesOrderId,
+        PaymentStatus expectedStatus,
+        decimal expectedPaidAmount,
+        int expectedPaymentCount,
+        CancellationToken cancellationToken)
+    {
+        await using var verificationDbContext = CreateDbContext();
+        var order = await verificationDbContext.SalesOrders
+            .AsNoTracking()
+            .SingleAsync(
+                existingOrder => existingOrder.Id == salesOrderId,
+                cancellationToken);
+        var payments = await verificationDbContext.Payments
+            .AsNoTracking()
+            .Where(payment => payment.SalesOrderId == salesOrderId)
+            .ToListAsync(cancellationToken);
+
+        Assert.Equal(expectedStatus, order.PaymentStatus);
+        Assert.Equal(expectedPaymentCount, payments.Count);
+        Assert.Equal(expectedPaidAmount, payments.Sum(payment => payment.Amount));
+    }
+
     private static AppDbContext CreateDbContext(IInterceptor? interceptor = null)
     {
         var connectionString = Environment.GetEnvironmentVariable(
@@ -126,7 +298,9 @@ public sealed class PaymentPostgreSqlIntegrationTests
         return new AppDbContext(optionsBuilder.Options);
     }
 
-    private static async Task<PaymentFixture> SeedConfirmedOrderAsync(decimal totalAmount)
+    private static async Task<PaymentFixture> SeedConfirmedOrderAsync(
+        decimal totalAmount,
+        decimal existingPaidAmount = 0m)
     {
         await using var dbContext = CreateDbContext();
         await dbContext.Database.MigrateAsync();
@@ -147,7 +321,9 @@ public sealed class PaymentPostgreSqlIntegrationTests
             OrderNumber = $"SO-PAY-IT-{suffix}",
             CustomerId = customer.Id,
             Status = SalesOrderStatus.Confirmed,
-            PaymentStatus = PaymentStatus.Unpaid,
+            PaymentStatus = existingPaidAmount > 0m
+                ? PaymentStatus.Partial
+                : PaymentStatus.Unpaid,
             TotalAmount = totalAmount,
             OrderedAtUtc = now,
             ConfirmedAtUtc = now,
@@ -157,6 +333,21 @@ public sealed class PaymentPostgreSqlIntegrationTests
 
         dbContext.Customers.Add(customer);
         dbContext.SalesOrders.Add(order);
+        if (existingPaidAmount > 0m)
+        {
+            dbContext.Payments.Add(new Payment
+            {
+                Id = Guid.NewGuid(),
+                SalesOrderId = order.Id,
+                Amount = existingPaidAmount,
+                Method = PaymentMethod.Other,
+                ReferenceNumber = $"PG-EXISTING-{suffix}",
+                Note = "Existing payment for concurrency test",
+                PaidAtUtc = now,
+                CreatedAtUtc = now
+            });
+        }
+
         await dbContext.SaveChangesAsync();
 
         return new PaymentFixture(order.Id, customer.Id);
@@ -191,6 +382,49 @@ public sealed class PaymentPostgreSqlIntegrationTests
     }
 
     private sealed record PaymentFixture(Guid SalesOrderId, Guid CustomerId);
+
+    private sealed class PaymentLockBarrierInterceptor(int participantCount) :
+        DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource releaseSignal = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        private int arrivedParticipantCount;
+        private int lockCommandCount;
+
+        public int LockCommandCount => Volatile.Read(ref lockCommandCount);
+
+        public void Release() => releaseSignal.TrySetResult();
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (IsPaymentSalesOrderLockCommand(command.CommandText))
+            {
+                Interlocked.Increment(ref lockCommandCount);
+                if (Interlocked.Increment(ref arrivedParticipantCount) == participantCount)
+                {
+                    releaseSignal.TrySetResult();
+                }
+
+                await releaseSignal.Task.WaitAsync(cancellationToken);
+            }
+
+            return await base.NonQueryExecutingAsync(
+                command,
+                eventData,
+                result,
+                cancellationToken);
+        }
+    }
+
+    private static bool IsPaymentSalesOrderLockCommand(string commandText) =>
+        commandText.Contains(
+            "SELECT id FROM sales_orders",
+            StringComparison.OrdinalIgnoreCase) &&
+        commandText.Contains("FOR UPDATE", StringComparison.OrdinalIgnoreCase);
 
     private sealed class PaymentPostSaveFailureInterceptor : SaveChangesInterceptor
     {
