@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.Payments.Dtos;
@@ -5,7 +6,10 @@ using VietProDev.MiniERP.Api.Features.Payments.Dtos;
 namespace VietProDev.MiniERP.Api.Features.Payments;
 
 [ApiController]
+[Authorize]
 [Route("api/sales-orders/{salesOrderId:guid}/payments")]
+[ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
 public sealed class PaymentsController(IPaymentService paymentService) : ControllerBase
 {
     [HttpPost]

@@ -12,11 +12,40 @@ namespace VietProDev.MiniERP.Api.Tests.Integration.Payments;
 
 public sealed class PaymentApiTests
 {
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("POST")]
+    public async Task PaymentEndpoint_WithoutToken_ReturnsUnifiedUnauthorized(string method)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(
+            new HttpMethod(method),
+            PaymentsUrl(Guid.NewGuid()));
+
+        if (method == "POST")
+        {
+            request.Content = JsonContent.Create(CreateRequest(25));
+        }
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("Bearer", response.Headers.WwwAuthenticate.Single().Scheme);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Equal(
+            "Authentication is required or the access token is invalid.",
+            body.Message);
+    }
+
     [Fact]
     public async Task Create_ValidPartialPayment_ReturnsCreatedAndPersistsPartialStatus()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
         var request = CreateRequest(
             40,
@@ -44,7 +73,7 @@ public sealed class PaymentApiTests
     public async Task Create_ExactRemainingPayment_TransitionsPartialOrderToPaidAndIsVisibleThroughApi()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
 
         var firstResponse = await client.PostAsJsonAsync(
@@ -69,7 +98,7 @@ public sealed class PaymentApiTests
     public async Task GetAll_ExistingPayments_ReturnsUnifiedStableOrderedList()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
         var firstCreateResponse = await client.PostAsJsonAsync(
             PaymentsUrl(order.Id),
@@ -97,7 +126,7 @@ public sealed class PaymentApiTests
     public async Task GetAll_OrderWithoutPayments_ReturnsUnifiedEmptyList()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory);
 
         var response = await client.GetAsync(PaymentsUrl(order.Id));
@@ -117,7 +146,7 @@ public sealed class PaymentApiTests
         decimal amount)
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory);
 
         var response = await client.PostAsJsonAsync(PaymentsUrl(order.Id), CreateRequest(amount));
@@ -130,7 +159,7 @@ public sealed class PaymentApiTests
     public async Task Create_InvalidMethod_ReturnsUnifiedBadRequestWithoutPersistingPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory);
 
         var response = await client.PostAsJsonAsync(
@@ -145,7 +174,7 @@ public sealed class PaymentApiTests
     public async Task Create_AmountExceedsScale_ReturnsUnifiedBadRequestWithoutPersistingPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory);
 
         var response = await client.PostAsJsonAsync(
@@ -160,7 +189,7 @@ public sealed class PaymentApiTests
     public async Task Create_OptionalTextExceedsLimits_ReturnsUnifiedBadRequestWithoutPersistingPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory);
 
         var response = await client.PostAsJsonAsync(
@@ -184,7 +213,7 @@ public sealed class PaymentApiTests
     public async Task Create_NullPayload_ReturnsUnifiedBadRequestWithoutPersistingPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, PaymentsUrl(order.Id))
@@ -208,7 +237,7 @@ public sealed class PaymentApiTests
     public async Task Create_MissingOrder_ReturnsUnifiedNotFound()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var response = await client.PostAsJsonAsync(
             PaymentsUrl(Guid.NewGuid()),
@@ -221,7 +250,7 @@ public sealed class PaymentApiTests
     public async Task GetAll_MissingOrder_ReturnsUnifiedNotFound()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var response = await client.GetAsync(PaymentsUrl(Guid.NewGuid()));
 
@@ -235,7 +264,7 @@ public sealed class PaymentApiTests
         SalesOrderStatus status)
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory, status: status);
 
         var response = await client.PostAsJsonAsync(PaymentsUrl(order.Id), CreateRequest(25));
@@ -248,7 +277,7 @@ public sealed class PaymentApiTests
     public async Task Create_Overpayment_ReturnsUnifiedConflictAndPreservesExistingState()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
         var firstResponse = await client.PostAsJsonAsync(
             PaymentsUrl(order.Id),
@@ -265,7 +294,7 @@ public sealed class PaymentApiTests
     public async Task Create_FullyPaidOrder_ReturnsUnifiedConflictWithoutAdditionalPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
         var firstResponse = await client.PostAsJsonAsync(
             PaymentsUrl(order.Id),
