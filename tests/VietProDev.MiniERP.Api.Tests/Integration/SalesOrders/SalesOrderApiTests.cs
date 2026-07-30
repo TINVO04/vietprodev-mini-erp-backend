@@ -16,11 +16,43 @@ namespace VietProDev.MiniERP.Api.Tests.Integration.SalesOrders;
 
 public sealed class SalesOrderApiTests
 {
+    [Theory]
+    [InlineData("GET", "/api/sales-orders")]
+    [InlineData("GET", "/api/sales-orders/00000000-0000-0000-0000-000000000001")]
+    [InlineData("POST", "/api/sales-orders")]
+    [InlineData("POST", "/api/sales-orders/00000000-0000-0000-0000-000000000001/confirm")]
+    [InlineData("POST", "/api/sales-orders/00000000-0000-0000-0000-000000000001/cancel")]
+    public async Task SalesOrderEndpoint_WithoutToken_ReturnsUnifiedUnauthorized(
+        string method,
+        string url)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(new HttpMethod(method), url);
+
+        if (method == "POST")
+        {
+            request.Content = JsonContent.Create<object>(new { });
+        }
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("Bearer", response.Headers.WwwAuthenticate.Single().Scheme);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Equal(
+            "Authentication is required or the access token is invalid.",
+            body.Message);
+    }
+
     [Fact]
     public async Task Create_ValidRequest_ReturnsCreatedDraftOrderWithBackendPriceAndTotals()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client, sellingPrice: 12.50m);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -56,7 +88,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_ProductPriceChangesAfterCreation_DetailKeepsSnapshotPrice()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client, sellingPrice: 12.50m);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -78,7 +110,7 @@ public sealed class SalesOrderApiTests
     public async Task GetAll_NoOrders_ReturnsUnifiedEmptyList()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var response = await client.GetAsync("/api/sales-orders");
 
@@ -95,7 +127,7 @@ public sealed class SalesOrderApiTests
     public async Task GetById_MultipleItems_ReturnsItemsInStableProductOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var laterProduct = await CreateProductAsync(
             client,
@@ -135,7 +167,7 @@ public sealed class SalesOrderApiTests
     public async Task GetAll_RepeatedRequests_ReturnSameStableOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -170,7 +202,7 @@ public sealed class SalesOrderApiTests
     public async Task GetAllAndGetById_ExistingOrder_ReturnUnifiedSalesOrderResponses()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -201,7 +233,7 @@ public sealed class SalesOrderApiTests
     public async Task GetById_MissingOrder_ReturnsUnifiedNotFound()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var response = await client.GetAsync($"/api/sales-orders/{Guid.NewGuid()}");
 
@@ -212,7 +244,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_MissingCustomer_ReturnsUnifiedNotFoundWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
         var request = new CreateSalesOrderRequest(
@@ -229,7 +261,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_InactiveCustomer_ReturnsUnifiedNotFoundWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -250,7 +282,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_MissingProduct_ReturnsUnifiedNotFoundWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
 
         var response = await client.PostAsJsonAsync(
@@ -267,7 +299,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_InactiveProduct_ReturnsUnifiedNotFoundWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -288,7 +320,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_MissingInventory_ReturnsUnifiedConflictWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
 
@@ -306,7 +338,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_InsufficientInventory_ReturnsUnifiedConflictWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 1.999m);
@@ -326,7 +358,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_NullItem_ReturnsUnifiedBadRequestWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var json = $$"""
             {
@@ -353,7 +385,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_MalformedJson_ReturnsUnifiedBadRequestWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         const string malformedJson = """
             {
               "customerId": "not-finished",
@@ -377,7 +409,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_DuplicateProduct_ReturnsUnifiedBadRequestWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -404,7 +436,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_InvalidNumericJsonValue_ReturnsUnifiedBadRequestWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         var json = $$"""
@@ -437,7 +469,7 @@ public sealed class SalesOrderApiTests
     public async Task Create_MissingItems_ReturnsUnifiedBadRequestWithoutPersistingOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
 
         var response = await client.PostAsJsonAsync(
@@ -457,7 +489,7 @@ public sealed class SalesOrderApiTests
     public async Task Confirm_DraftOrder_ReturnsConfirmedOrderAndExportsInventoryOnce()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -498,7 +530,7 @@ public sealed class SalesOrderApiTests
     public async Task Confirm_MissingOrder_ReturnsUnifiedNotFound()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var response = await client.PostAsync(
             $"/api/sales-orders/{Guid.NewGuid()}/confirm",
@@ -511,7 +543,7 @@ public sealed class SalesOrderApiTests
     public async Task Confirm_AlreadyConfirmedOrder_ReturnsUnifiedConflictWithoutDoubleExport()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -550,7 +582,7 @@ public sealed class SalesOrderApiTests
     public async Task Confirm_CancelledOrder_ReturnsUnifiedConflictWithoutExportingInventory()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -585,7 +617,7 @@ public sealed class SalesOrderApiTests
     public async Task Confirm_InventoryBecomesInsufficient_ReturnsUnifiedConflictAndKeepsDraftOrder()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -614,7 +646,7 @@ public sealed class SalesOrderApiTests
     public async Task Cancel_DraftOrder_ReturnsCancelledOrderWithoutChangingInventory()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -651,7 +683,7 @@ public sealed class SalesOrderApiTests
     public async Task Cancel_MissingOrder_ReturnsUnifiedNotFound()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var response = await client.PostAsync(
             $"/api/sales-orders/{Guid.NewGuid()}/cancel",
@@ -664,7 +696,7 @@ public sealed class SalesOrderApiTests
     public async Task Cancel_AlreadyCancelledOrder_ReturnsUnifiedConflictWithoutChangingInventory()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);
@@ -699,7 +731,7 @@ public sealed class SalesOrderApiTests
     public async Task Cancel_ConfirmedOrder_ReturnsUnifiedConflictWithoutReversingInventory()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var customer = await CreateCustomerAsync(client);
         var product = await CreateProductAsync(client);
         await SeedInventoryAsync(factory, product.Id, 10);

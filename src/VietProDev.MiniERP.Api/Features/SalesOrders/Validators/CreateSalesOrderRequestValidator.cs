@@ -22,7 +22,7 @@ public sealed class CreateSalesOrderRequestValidator
             .Must(items => items is null || items.Count <= MaximumItemCount)
             .WithMessage($"Sales order must not contain more than {MaximumItemCount} items.");
 
-        When(request => request.Items is not null, () =>
+        When(request => request.Items is { Count: > 0 and <= MaximumItemCount }, () =>
         {
             RuleForEach(request => request.Items!)
                 .NotNull()

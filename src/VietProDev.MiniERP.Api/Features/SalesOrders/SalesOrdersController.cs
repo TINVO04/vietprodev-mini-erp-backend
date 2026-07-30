@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.SalesOrders.Dtos;
@@ -5,7 +6,10 @@ using VietProDev.MiniERP.Api.Features.SalesOrders.Dtos;
 namespace VietProDev.MiniERP.Api.Features.SalesOrders;
 
 [ApiController]
+[Authorize]
 [Route("api/sales-orders")]
+[ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
 public sealed class SalesOrdersController(ISalesOrderService salesOrderService) : ControllerBase
 {
     [HttpPost]

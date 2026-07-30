@@ -296,6 +296,8 @@ POST /api/sales-orders/{id}/confirm
 POST /api/sales-orders/{id}/cancel
 ```
 
+Tất cả Sales Order endpoints yêu cầu JWT Bearer token hợp lệ. Request không có token hoặc token không hợp lệ trả HTTP 401 theo unified API response; HTTP 403 được dùng khi endpoint có thêm authorization policy và user đã đăng nhập nhưng không đủ quyền. Role-based policy chi tiết được triển khai ở Challenge 10.
+
 Sales Order là đơn ghi nhận doanh nghiệp dự định bán những sản phẩm nào cho một Customer. Client chỉ gửi `customerId`, danh sách `productId` và `quantity`; backend lấy `sellingPrice` hiện tại làm giá bán snapshot, tự sinh `orderNumber`, tính `lineTotal` cho từng dòng và `totalAmount` cho toàn đơn. Customer và Product phải tồn tại, đang active; mỗi Product chỉ được xuất hiện một lần và tồn kho phải đủ ngay khi tạo đơn.
 
 Ví dụ tạo Sales Order:
@@ -334,12 +336,14 @@ Confirm chạy trong một database transaction. Cập nhật toàn bộ Invento
 
 Sau khi chạy API ở môi trường Development, mở Swagger UI và kiểm tra theo thứ tự:
 
-1. Dùng API Customer, Product và Inventory để chuẩn bị một Customer active, các Product active và đủ tồn kho.
-2. Gọi `POST /api/sales-orders`; xác minh HTTP 201, trạng thái `Draft`, `Unpaid`, items dùng selling price từ backend, totals được tính đúng và Inventory chưa thay đổi.
-3. Gọi `GET /api/sales-orders` và `GET /api/sales-orders/{id}`; xác minh HTTP 200 và dữ liệu customer/items/products.
-4. Gọi `POST /api/sales-orders/{id}/confirm`; xác minh trạng thái `Confirmed`, Inventory giảm đúng quantity và mỗi item có một StockTransaction `Export` tham chiếu Sales Order.
-5. Tạo đơn Draft khác rồi gọi `POST /api/sales-orders/{id}/cancel`; xác minh trạng thái `Cancelled`, Inventory và StockTransaction không đổi.
-6. Gọi lại confirm/cancel trên đơn không còn Draft; xác minh HTTP 409 theo unified response.
+1. Gọi một Sales Order endpoint khi chưa Authorize; xác minh HTTP 401 theo unified response.
+2. Register/Login một user thử, nhấn **Authorize** và nhập access token như hướng dẫn JWT ở trên.
+3. Dùng API Customer, Product và Inventory để chuẩn bị một Customer active, các Product active và đủ tồn kho.
+4. Gọi `POST /api/sales-orders`; xác minh HTTP 201, trạng thái `Draft`, `Unpaid`, items dùng selling price từ backend, totals được tính đúng và Inventory chưa thay đổi.
+5. Gọi `GET /api/sales-orders` và `GET /api/sales-orders/{id}`; xác minh HTTP 200 và dữ liệu customer/items/products.
+6. Gọi `POST /api/sales-orders/{id}/confirm`; xác minh trạng thái `Confirmed`, Inventory giảm đúng quantity và mỗi item có một StockTransaction `Export` tham chiếu Sales Order.
+7. Tạo đơn Draft khác rồi gọi `POST /api/sales-orders/{id}/cancel`; xác minh trạng thái `Cancelled`, Inventory và StockTransaction không đổi.
+8. Gọi lại confirm/cancel trên đơn không còn Draft; xác minh HTTP 409 theo unified response.
 
 Chỉ dùng dữ liệu thử riêng khi kiểm tra thủ công. Không đưa connection string, database password, JWT, access token hoặc ảnh chụp chứa thông tin nhạy cảm vào README, issue hay Pull Request.
 

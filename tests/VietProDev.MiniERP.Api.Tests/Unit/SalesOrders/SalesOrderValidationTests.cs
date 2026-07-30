@@ -58,18 +58,21 @@ public sealed class SalesOrderValidationTests
     }
 
     [Fact]
-    public async Task CreateSalesOrder_MoreThanMaximumItems_IsInvalid()
+    public async Task CreateSalesOrder_MoreThanMaximumItems_StopsAtCollectionValidation()
     {
         var validator = new CreateSalesOrderRequestValidator();
         var items = Enumerable.Range(0, 101)
-            .Select(_ => CreateItem())
+            .Select(_ => CreateItem(productId: Guid.Empty, quantity: 0))
             .ToArray();
         var request = new CreateSalesOrderRequest(Guid.NewGuid(), items);
 
         var result = await validator.ValidateAsync(request);
 
-        Assert.Contains(result.Errors, error =>
-            error.PropertyName == nameof(request.Items));
+        var error = Assert.Single(result.Errors);
+        Assert.Equal(nameof(request.Items), error.PropertyName);
+        Assert.Equal(
+            "Sales order must not contain more than 100 items.",
+            error.ErrorMessage);
     }
 
     [Fact]
