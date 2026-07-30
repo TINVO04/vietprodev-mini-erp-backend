@@ -1,4 +1,6 @@
 using VietProDev.MiniERP.Api.Common.Pagination;
+using VietProDev.MiniERP.Api.Features.Products.Dtos;
+using VietProDev.MiniERP.Api.Features.Products.Validators;
 
 namespace VietProDev.MiniERP.Api.Tests;
 
@@ -28,5 +30,37 @@ public sealed class PaginationContractTests
         Assert.Equal(0, response.TotalPages);
         Assert.True(response.HasPreviousPage);
         Assert.False(response.HasNextPage);
+    }
+
+    [Fact]
+    public void ListQueries_DefaultToFirstPageAndTwentyItems()
+    {
+        IPaginatedQuery[] queries =
+        [
+            new ProductListQuery()
+        ];
+
+        Assert.All(queries, query =>
+        {
+            Assert.Equal(IPaginatedQuery.DefaultPage, query.Page);
+            Assert.Equal(IPaginatedQuery.DefaultLimit, query.Limit);
+        });
+    }
+
+    [Theory]
+    [InlineData(0, 20, "Page")]
+    [InlineData(1, 0, "Limit")]
+    [InlineData(1, 101, "Limit")]
+    public async Task ProductList_InvalidPagination_IsInvalid(
+        int page,
+        int limit,
+        string propertyName)
+    {
+        var validator = new ProductListQueryValidator();
+        var query = new ProductListQuery(Page: page, Limit: limit);
+
+        var result = await validator.ValidateAsync(query);
+
+        Assert.Contains(result.Errors, error => error.PropertyName == propertyName);
     }
 }
