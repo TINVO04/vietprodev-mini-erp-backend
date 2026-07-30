@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
@@ -111,6 +112,9 @@ public sealed class CustomerService(
         Guid id,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
+        await LockCustomerAsync(id, cancellationToken);
+
         var customer = await dbContext.Customers
             .SingleOrDefaultAsync(
                 customer => customer.Id == id && customer.IsActive,
@@ -135,7 +139,34 @@ public sealed class CustomerService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         logger.LogInformation("Customer {CustomerId} was deactivated.", customer.Id);
+    }
+
+    private async Task<IDbContextTransaction?> BeginTransactionIfRelationalAsync(
+        CancellationToken cancellationToken)
+    {
+        return dbContext.Database.IsRelational()
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+    }
+
+    private async Task LockCustomerAsync(
+        Guid customerId,
+        CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            return;
+        }
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM customers WHERE id = {customerId} FOR UPDATE",
+            cancellationToken);
     }
 
     private async Task EnsurePhoneIsUniqueAsync(

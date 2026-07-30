@@ -1,8 +1,13 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Text;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.IdentityModel.Tokens;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
 
@@ -10,6 +15,11 @@ namespace VietProDev.MiniERP.Api.Tests.Integration;
 
 internal sealed class MiniErpApiFactory : WebApplicationFactory<Program>
 {
+    private const string JwtIssuer = "VietProDev.MiniERP.Tests";
+    private const string JwtAudience = "VietProDev.MiniERP.Tests.Client";
+    private const string JwtSigningKey =
+        "integration-test-signing-key-with-at-least-32-bytes";
+
     private readonly string databaseName = $"mini-erp-integration-{Guid.NewGuid()}";
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -18,11 +28,9 @@ internal sealed class MiniErpApiFactory : WebApplicationFactory<Program>
         builder.UseSetting(
             "ConnectionStrings:DefaultConnection",
             "Host=localhost;Database=integration-tests;Username=test;Password=test");
-        builder.UseSetting("Jwt:Issuer", "VietProDev.MiniERP.Tests");
-        builder.UseSetting("Jwt:Audience", "VietProDev.MiniERP.Tests.Client");
-        builder.UseSetting(
-            "Jwt:SigningKey",
-            "integration-test-signing-key-with-at-least-32-bytes");
+        builder.UseSetting("Jwt:Issuer", JwtIssuer);
+        builder.UseSetting("Jwt:Audience", JwtAudience);
+        builder.UseSetting("Jwt:SigningKey", JwtSigningKey);
         builder.UseSetting("Jwt:ExpirationMinutes", "60");
 
         builder.ConfigureServices(services =>
@@ -31,6 +39,32 @@ internal sealed class MiniErpApiFactory : WebApplicationFactory<Program>
             services.AddDbContext<AppDbContext>(options =>
                 options.UseInMemoryDatabase(databaseName));
         });
+    }
+
+    public HttpClient CreateAuthenticatedClient()
+    {
+        var client = CreateClient();
+        var now = DateTimeOffset.UtcNow;
+        var token = new JwtSecurityToken(
+            issuer: JwtIssuer,
+            audience: JwtAudience,
+            claims:
+            [
+                new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
+                new Claim(JwtRegisteredClaimNames.Email, "staff@example.com"),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+            ],
+            notBefore: now.UtcDateTime,
+            expires: now.AddMinutes(30).UtcDateTime,
+            signingCredentials: new SigningCredentials(
+                new SymmetricSecurityKey(Encoding.UTF8.GetBytes(JwtSigningKey)),
+                SecurityAlgorithms.HmacSha256));
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            new JwtSecurityTokenHandler().WriteToken(token));
+
+        return client;
     }
 
     public async Task AddSalesOrderAsync(Guid customerId)
