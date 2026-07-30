@@ -18,6 +18,7 @@ Nền tảng hiện có:
 - Register, Login và Profile API với password hashing và JWT Bearer authentication.
 - Purchase Order API để tạo phiếu nháp, xem danh sách/chi tiết, xác nhận nhập kho hoặc hủy phiếu nháp.
 - Sales Order API để tạo đơn nháp, xem danh sách/chi tiết, xác nhận xuất kho hoặc hủy đơn nháp.
+- Payment API để ghi nhận thanh toán cho Sales Order đã xác nhận, theo dõi lịch sử và cập nhật trạng thái thanh toán atomically.
 - FluentValidation cho request DTO.
 - Automated tests bằng xUnit.
 - `GET /api/health`.
@@ -347,6 +348,92 @@ Sau khi chạy API ở môi trường Development, mở Swagger UI và kiểm tr
 
 Chỉ dùng dữ liệu thử riêng khi kiểm tra thủ công. Không đưa connection string, database password, JWT, access token hoặc ảnh chụp chứa thông tin nhạy cảm vào README, issue hay Pull Request.
 
+## Payment API
+
+```text
+POST /api/sales-orders/{salesOrderId}/payments
+GET  /api/sales-orders/{salesOrderId}/payments
+GET  /api/sales-orders/{salesOrderId}/payments/{paymentId}
+```
+
+Cả ba Payment endpoints yêu cầu JWT Bearer token hợp lệ. Request không có token hoặc token không hợp lệ trả HTTP 401 theo unified API response; HTTP 403 được dùng khi endpoint có thêm authorization policy và user đã đăng nhập nhưng không đủ quyền. Role-based policy chi tiết được triển khai ở Challenge 10.
+
+Payment ghi nhận số tiền Customer đã thanh toán cho một Sales Order. Chỉ Sales Order ở trạng thái `Confirmed` mới được nhận thanh toán. Một order `Draft`, `Cancelled`, đã `Paid` hoặc không tồn tại sẽ bị từ chối; tổng các Payment không được vượt `totalAmount` của order.
+
+Ví dụ tạo Payment qua chuyển khoản ngân hàng:
+
+```json
+{
+  "amount": 40.00,
+  "method": 2,
+  "referenceNumber": "BANK-20260730-001",
+  "note": "First installment"
+}
+```
+
+`amount` phải lớn hơn 0 và phù hợp PostgreSQL `numeric(18,2)`. `method` dùng các giá trị `1 = Cash`, `2 = BankTransfer`, `3 = Other`. `referenceNumber` là tùy chọn, tối đa 100 ký tự; `note` là tùy chọn, tối đa 500 ký tự. Backend trim hai chuỗi tùy chọn và chuyển chuỗi rỗng hoặc chỉ có khoảng trắng thành `null`. Payment ID, Sales Order ID và timestamps do backend gán.
+
+POST thành công trả HTTP 201, header `Location` trỏ đến canonical Payment resource `/api/sales-orders/{salesOrderId}/payments/{paymentId}`, và body dùng unified response:
+
+```json
+{
+  "success": true,
+  "message": "Payment created successfully.",
+  "data": {
+    "id": "90000000-0000-0000-0000-000000000001",
+    "salesOrderId": "80000000-0000-0000-0000-000000000001",
+    "amount": 40.00,
+    "method": 2,
+    "referenceNumber": "BANK-20260730-001",
+    "note": "First installment",
+    "paidAtUtc": "2026-07-30T03:30:00+00:00",
+    "createdAtUtc": "2026-07-30T03:30:00+00:00"
+  },
+  "errors": null
+}
+```
+
+GET collection trả HTTP 200 và danh sách Payment của order theo thứ tự ổn định từ cũ đến mới: `paidAtUtc`, `createdAtUtc`, rồi `id`. GET theo `paymentId` trả một Payment thuộc đúng Sales Order; Payment không tồn tại hoặc thuộc Sales Order khác trả HTTP 404. Order tồn tại nhưng chưa có Payment trả danh sách rỗng; order không tồn tại trả HTTP 404.
+
+### Vòng đời thanh toán
+
+```text
+Unpaid ──payment nhỏ hơn totalAmount──> Partial
+Unpaid ──payment bằng totalAmount─────> Paid
+Partial ──payment còn thiếu một phần──> Partial
+Partial ──payment đủ phần còn lại─────> Paid
+```
+
+Payment không thay đổi trạng thái nghiệp vụ `Draft`, `Confirmed`, `Cancelled` của Sales Order. Challenge này không hỗ trợ sửa/xóa Payment, refund, external payment gateway, webhook hoặc accounting ledger; vì vậy trạng thái thanh toán chỉ tiến từ `Unpaid` đến `Partial` rồi `Paid`.
+
+### Transaction, rollback và concurrency
+
+Mỗi POST Payment trên PostgreSQL chạy trong một database transaction:
+
+1. Bắt đầu transaction và khóa đúng Sales Order row bằng `SELECT ... FOR UPDATE`.
+2. Đọc lại trạng thái order và tổng các Payment đã lưu sau khi lấy được lock.
+3. Từ chối order không còn hợp lệ hoặc khoản thanh toán làm tổng tiền vượt `totalAmount`.
+4. Tạo Payment và cập nhật `SalesOrder.PaymentStatus` trong cùng một lần save.
+5. Commit chỉ khi toàn bộ thay đổi thành công; mọi exception trước commit đều rollback cả Payment lẫn PaymentStatus.
+
+PostgreSQL integration test chèn một lỗi có chủ đích sau khi database save nhưng trước transaction commit. Sau rollback, test đọc lại bằng DbContext độc lập và xác minh không có Payment mới, đồng thời PaymentStatus vẫn là `Unpaid`. Đây là evidence rằng hệ thống không để lại trạng thái hoàn thành một nửa.
+
+Row lock serialize các request cùng thanh toán cho một Sales Order. Nếu hai request đồng thời đều trả 60 cho order total 100, chỉ một request được commit và request còn lại nhận HTTP 409 sau khi tính lại số dư. Nếu order đã trả 60 và hai request đồng thời đều trả 40, chỉ một request hoàn tất order thành `Paid`; request còn lại bị từ chối và không tạo Payment thừa. Các Sales Order khác nhau vẫn có thể được xử lý độc lập.
+
+### Kiểm tra bằng Swagger
+
+1. Gọi POST, GET collection hoặc GET-by-id Payment khi chưa Authorize; xác minh HTTP 401 theo unified response.
+2. Register/Login một user thử, nhấn **Authorize** và nhập access token như hướng dẫn JWT ở trên.
+3. Tạo Sales Order, chuẩn bị đủ Inventory rồi confirm order.
+4. Gọi POST Payment với số tiền nhỏ hơn `totalAmount`; xác minh HTTP 201, header `Location` trỏ đúng Payment vừa tạo và Sales Order chuyển từ `Unpaid` sang `Partial`.
+5. Gọi GET collection; xác minh khoản thanh toán vừa tạo xuất hiện đúng amount, method, reference và timestamps.
+6. Gọi canonical URL trong header `Location`; xác minh GET-by-id trả đúng Payment. Thử Payment ID không tồn tại hoặc ghép Payment với Sales Order khác; xác minh HTTP 404.
+7. Gọi POST Payment với đúng số dư còn lại; xác minh Sales Order chuyển sang `Paid`.
+8. Thử thanh toán thêm, thanh toán vượt số dư hoặc thanh toán cho order Draft/Cancelled; xác minh HTTP 409 theo unified response.
+9. Dùng Sales Order ID không tồn tại; xác minh POST và GET đều trả HTTP 404.
+
+Chỉ dùng reference/note giả khi kiểm tra thủ công. Không đưa dữ liệu giao dịch thật, connection string, database password, JWT hoặc access token vào README, issue, Pull Request, log hay screenshot công khai.
+
 ## Automated tests
 
 Chạy toàn bộ test:
@@ -355,9 +442,34 @@ Chạy toàn bộ test:
 dotnet test VietProDev.MiniERP.sln --configuration Release
 ```
 
-Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử, Purchase Order và Sales Order create/query/confirm/cancel. Purchase Order và Sales Order đều có PostgreSQL evidence cho rollback, concurrent transitions, master-data deactivation races, deterministic locking, deadlock safety và order-number uniqueness.
+Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử, Purchase Order, Sales Order và Payment. Payment có unit/HTTP tests cho validation, business rules, status transitions, stable query ordering và unified response; PostgreSQL tests xác minh atomic save, rollback sau save và concurrent overpayment prevention. Purchase Order và Sales Order có PostgreSQL evidence cho rollback, concurrent transitions, master-data deactivation races, deterministic locking, deadlock safety và order-number uniqueness.
 
-PostgreSQL integration tests đọc connection string từ biến môi trường `InventoryIntegrationTests__ConnectionString`. Nếu biến chưa được cấu hình, các test này được đánh dấu skip thay vì dùng connection string hard-code.
+PostgreSQL integration tests đọc connection string từ biến môi trường `InventoryIntegrationTests__ConnectionString`. Nếu biến chưa được cấu hình, các test này được đánh dấu skip thay vì dùng connection string hard-code. Có thể nạp connection string đã lưu trong User Secrets vào riêng tiến trình PowerShell hiện tại, chạy test rồi xóa biến môi trường mà không in secret:
+
+```powershell
+$project = "src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj"
+$secretLine = dotnet user-secrets list --project $project |
+    Where-Object { $_ -like "ConnectionStrings:DefaultConnection = *" }
+
+if (-not $secretLine) {
+    throw "ConnectionStrings:DefaultConnection is not configured in User Secrets."
+}
+
+$separatorIndex = $secretLine.IndexOf("=")
+$env:InventoryIntegrationTests__ConnectionString =
+    $secretLine.Substring($separatorIndex + 1).Trim()
+
+try {
+    dotnet test VietProDev.MiniERP.sln `
+        --configuration Release `
+        --filter "FullyQualifiedName~PostgreSqlIntegrationTests"
+}
+finally {
+    Remove-Item Env:InventoryIntegrationTests__ConnectionString -ErrorAction SilentlyContinue
+}
+```
+
+Không dùng lệnh in giá trị biến môi trường hoặc User Secrets vào log. Payment PostgreSQL suite hiện có 4 test atomicity/rollback/concurrency; full PostgreSQL regression suite có 27 test và bao gồm Sales Order Confirm rollback evidence.
 
 ## Health API
 
