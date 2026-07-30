@@ -142,6 +142,69 @@ public sealed class PaymentApiTests
     }
 
     [Fact]
+    public async Task Create_AmountExceedsScale_ReturnsUnifiedBadRequestWithoutPersistingPayment()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var order = await SeedSalesOrderAsync(factory);
+
+        var response = await client.PostAsJsonAsync(
+            PaymentsUrl(order.Id),
+            CreateRequest(1.001m));
+
+        await AssertUnifiedBadRequestAsync(response, nameof(CreatePaymentRequest.Amount));
+        await AssertPersistedStateAsync(factory, order.Id, PaymentStatus.Unpaid, 0, 0);
+    }
+
+    [Fact]
+    public async Task Create_OptionalTextExceedsLimits_ReturnsUnifiedBadRequestWithoutPersistingPayment()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var order = await SeedSalesOrderAsync(factory);
+
+        var response = await client.PostAsJsonAsync(
+            PaymentsUrl(order.Id),
+            CreateRequest(
+                25,
+                referenceNumber: new string('r', 101),
+                note: new string('n', 501)));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Contains(nameof(CreatePaymentRequest.ReferenceNumber), body.Errors!.Keys);
+        Assert.Contains(nameof(CreatePaymentRequest.Note), body.Errors.Keys);
+        await AssertPersistedStateAsync(factory, order.Id, PaymentStatus.Unpaid, 0, 0);
+    }
+
+    [Fact]
+    public async Task Create_NullPayload_ReturnsUnifiedBadRequestWithoutPersistingPayment()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var order = await SeedSalesOrderAsync(factory);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, PaymentsUrl(order.Id))
+        {
+            Content = JsonContent.Create<object?>(null)
+        };
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.NotNull(body.Errors);
+        Assert.NotEmpty(body.Errors);
+        await AssertPersistedStateAsync(factory, order.Id, PaymentStatus.Unpaid, 0, 0);
+    }
+
+    [Fact]
     public async Task Create_MissingOrder_ReturnsUnifiedNotFound()
     {
         await using var factory = new MiniErpApiFactory();
