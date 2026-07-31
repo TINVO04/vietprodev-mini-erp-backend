@@ -74,13 +74,20 @@ public sealed class SalesOrderConfiguration : IEntityTypeConfiguration<SalesOrde
         builder.HasIndex(order => order.CustomerId)
             .HasDatabaseName("ix_sales_orders_customer_id");
 
-        builder.HasIndex(order => order.Status)
-            .HasDatabaseName("ix_sales_orders_status");
+        builder.HasIndex(order => new
+        {
+            order.Status,
+            order.OrderedAtUtc,
+            order.Id
+        })
+            .IsDescending(false, true, true)
+            .HasDatabaseName("ix_sales_orders_status_ordered_at_utc_id");
 
         builder.HasIndex(order => order.PaymentStatus)
             .HasDatabaseName("ix_sales_orders_payment_status");
 
-        builder.HasIndex(order => order.OrderedAtUtc)
-            .HasDatabaseName("ix_sales_orders_ordered_at_utc");
+        builder.HasIndex(order => new { order.OrderedAtUtc, order.Id })
+            .IsDescending(true, true)
+            .HasDatabaseName("ix_sales_orders_ordered_at_utc_id");
     }
 }
