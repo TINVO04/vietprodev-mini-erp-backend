@@ -68,7 +68,8 @@ public sealed class LowStockReportTests
             Options.Create(new ReportOptions
             {
                 LowStockThreshold = threshold
-            }));
+            }),
+            TimeProvider.System);
 
     private static ProductFixture AddProductFixture(AppDbContext dbContext)
     {

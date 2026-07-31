@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using VietProDev.MiniERP.Api.Data;
@@ -7,8 +9,12 @@ namespace VietProDev.MiniERP.Api.Features.Reports;
 
 public sealed class ReportService(
     AppDbContext dbContext,
-    IOptions<ReportOptions> options) : IReportService
+    IOptions<ReportOptions> options,
+    TimeProvider timeProvider) : IReportService
 {
+    public const string SalesExportContentType = "text/csv; charset=utf-8";
+
+    private static readonly UTF8Encoding Utf8WithBom = new(encoderShouldEmitUTF8Identifier: true);
     private readonly decimal lowStockThreshold = options.Value.LowStockThreshold;
 
     public async Task<RevenueReportResponse> GetRevenueAsync(
@@ -94,6 +100,94 @@ public sealed class ReportService(
                 product.Inventory == null ? 0 : product.Inventory.Quantity,
                 lowStockThreshold))
             .ToListAsync(cancellationToken);
+
+    public async Task<SalesReportExportResult> ExportSalesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await dbContext.SalesOrders
+            .AsNoTracking()
+            .OrderBy(order => order.OrderedAtUtc)
+            .ThenBy(order => order.Id)
+            .Select(order => new
+            {
+                order.OrderNumber,
+                CustomerName = order.Customer.Name,
+                order.Status,
+                order.PaymentStatus,
+                order.TotalAmount,
+                order.OrderedAtUtc,
+                order.ConfirmedAtUtc,
+                order.CancelledAtUtc
+            })
+            .ToListAsync(cancellationToken);
+
+        var csv = new StringBuilder();
+        csv.Append(
+            "OrderNumber,CustomerName,Status,PaymentStatus,TotalAmount," +
+            "OrderedAtUtc,ConfirmedAtUtc,CancelledAtUtc\r\n");
+
+        foreach (var row in rows)
+        {
+            AppendCsvRow(
+                csv,
+                row.OrderNumber,
+                row.CustomerName,
+                row.Status.ToString(),
+                row.PaymentStatus.ToString(),
+                row.TotalAmount.ToString("0.00", CultureInfo.InvariantCulture),
+                FormatTimestamp(row.OrderedAtUtc),
+                FormatTimestamp(row.ConfirmedAtUtc),
+                FormatTimestamp(row.CancelledAtUtc));
+        }
+
+        var contentWithoutBom = Utf8WithBom.GetBytes(csv.ToString());
+        var preamble = Utf8WithBom.GetPreamble();
+        var content = new byte[preamble.Length + contentWithoutBom.Length];
+        preamble.CopyTo(content, 0);
+        contentWithoutBom.CopyTo(content, preamble.Length);
+        var exportDate = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
+
+        return new SalesReportExportResult(
+            content,
+            SalesExportContentType,
+            $"sales-report-{exportDate:yyyy-MM-dd}.csv");
+    }
+
+    private static void AppendCsvRow(StringBuilder csv, params string?[] values)
+    {
+        for (var index = 0; index < values.Length; index++)
+        {
+            if (index > 0)
+            {
+                csv.Append(',');
+            }
+
+            csv.Append(EscapeCsvValue(values[index]));
+        }
+
+        csv.Append("\r\n");
+    }
+
+    private static string EscapeCsvValue(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        if (!value.Contains(',') &&
+            !value.Contains('"') &&
+            !value.Contains('\r') &&
+            !value.Contains('\n'))
+        {
+            return value;
+        }
+
+        return $"\"{value.Replace("\"", "\"\"")}\"";
+    }
+
+    private static string FormatTimestamp(DateTimeOffset? value) =>
+        value?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) ?? string.Empty;
 
     private static DateTimeOffset ToStartOfUtcDay(DateOnly date) =>
         new(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);

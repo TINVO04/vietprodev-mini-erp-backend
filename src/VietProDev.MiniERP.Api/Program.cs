@@ -53,6 +53,7 @@ builder.Services.AddOptions<JwtOptions>()
         $"JWT expiration must be between 1 and {JwtOptions.MaximumExpirationMinutes} minutes.")
     .ValidateOnStart();
 
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOptions<ReportOptions>()
     .Bind(builder.Configuration.GetSection(ReportOptions.SectionName))
     .Validate(

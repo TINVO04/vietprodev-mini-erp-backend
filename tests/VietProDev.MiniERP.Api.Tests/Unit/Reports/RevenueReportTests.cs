@@ -115,7 +115,7 @@ public sealed class RevenueReportTests
     }
 
     private static ReportService CreateService(AppDbContext dbContext) =>
-        new(dbContext, Options.Create(new ReportOptions()));
+        new(dbContext, Options.Create(new ReportOptions()), TimeProvider.System);
 
     private static SalesOrder AddOrder(
         AppDbContext dbContext,

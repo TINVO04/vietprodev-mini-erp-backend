@@ -42,4 +42,15 @@ public sealed class ReportsController(IReportService reportService) : Controller
             report,
             "Low-stock inventory report retrieved successfully."));
     }
+
+    [HttpGet("sales/export")]
+    [Authorize(Policy = AuthorizationPolicies.ReportRead)]
+    [Produces("text/csv")]
+    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ExportSales(CancellationToken cancellationToken)
+    {
+        var export = await reportService.ExportSalesAsync(cancellationToken);
+
+        return File(export.Content, export.ContentType, export.FileName);
+    }
 }

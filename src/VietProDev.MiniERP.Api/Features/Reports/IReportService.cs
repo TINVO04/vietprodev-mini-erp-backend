@@ -10,4 +10,7 @@ public interface IReportService
 
     Task<IReadOnlyList<LowStockProductResponse>> GetLowStockAsync(
         CancellationToken cancellationToken = default);
+
+    Task<SalesReportExportResult> ExportSalesAsync(
+        CancellationToken cancellationToken = default);
 }
