@@ -1,6 +1,7 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Json;
 using System.Text;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Categories.Dtos;
@@ -14,6 +15,46 @@ namespace VietProDev.MiniERP.Api.Tests.Integration.PurchaseOrders;
 
 public sealed class PurchaseOrderApiTests
 {
+    [Fact]
+    public async Task GetProducts_QueryBindsSearchCategoryFilterAndPaginationMetadata()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var expected = await CreateProductAsync(client, "Alpha Search Product");
+        await CreateProductAsync(client, "Beta Product");
+
+        var response = await client.GetAsync(
+            $"/api/products?search=alpha&categoryId={expected.CategoryId}&page=1&limit=1");
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content
+            .ReadFromJsonAsync<ApiResponse<PaginatedResponse<ProductResponse>>>();
+        var page = Assert.IsType<PaginatedResponse<ProductResponse>>(body?.Data);
+        Assert.Equal([expected.Id], page.Items.Select(item => item.Id));
+        Assert.Equal(1, page.Page);
+        Assert.Equal(1, page.Limit);
+        Assert.Equal(1, page.TotalItems);
+        Assert.Equal(1, page.TotalPages);
+    }
+
+    [Theory]
+    [InlineData("page=0")]
+    [InlineData("limit=101")]
+    public async Task GetProducts_InvalidPagination_ReturnsUnifiedBadRequest(string query)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync($"/api/products?{query}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.NotNull(body.Errors);
+    }
+
     [Fact]
     public async Task Create_ValidRequest_ReturnsCreatedDraftOrderWithBackendCalculatedTotals()
     {

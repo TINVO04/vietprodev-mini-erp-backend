@@ -126,7 +126,8 @@ public sealed class ProductServiceTests
         Assert.False(persistedProduct.IsActive);
         Assert.Equal(product.Sku, persistedProduct.Sku);
         await Assert.ThrowsAsync<NotFoundException>(() => service.GetByIdAsync(product.Id));
-        Assert.DoesNotContain(await service.GetAllAsync(), item => item.Id == product.Id);
+        var page = await service.GetAllAsync(new ProductListQuery());
+        Assert.DoesNotContain(page.Items, item => item.Id == product.Id);
     }
 
     [Fact]
@@ -185,6 +186,80 @@ public sealed class ProductServiceTests
                 CreateUpdateRequest(category.Id, unit.Id, product.Sku)));
     }
 
+    [Fact]
+    public async Task GetAllAsync_SearchMatchesNameOrSkuCaseInsensitivelyAndExcludesInactiveProducts()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var (category, unit) = await SeedReferencesAsync(dbContext);
+        var service = CreateService(dbContext);
+        var nameMatch = await service.CreateAsync(
+            CreateRequest(category.Id, unit.Id, "MON-001", "Office Monitor"));
+        var skuMatch = await service.CreateAsync(
+            CreateRequest(category.Id, unit.Id, "SPECIAL-KEYBOARD", "Keyboard"));
+        var inactiveMatch = await service.CreateAsync(
+            CreateRequest(category.Id, unit.Id, "MON-002", "Portable Monitor"));
+        await service.DeleteAsync(inactiveMatch.Id);
+
+        var nameResults = await service.GetAllAsync(new ProductListQuery("  MONITOR  "));
+        var skuResults = await service.GetAllAsync(new ProductListQuery("special-key"));
+
+        Assert.Equal([nameMatch.Id], nameResults.Items.Select(item => item.Id));
+        Assert.Equal([skuMatch.Id], skuResults.Items.Select(item => item.Id));
+        Assert.Equal(1, nameResults.TotalItems);
+        Assert.Equal(1, skuResults.TotalItems);
+    }
+
+    [Fact]
+    public async Task GetAllAsync_CategoryFilterIsAppliedBeforePagination()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var (category, unit) = await SeedReferencesAsync(dbContext);
+        var otherCategory = new Category
+        {
+            Id = Guid.NewGuid(),
+            Name = "Furniture",
+            IsActive = true
+        };
+        dbContext.Categories.Add(otherCategory);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+        var expected = await service.CreateAsync(
+            CreateRequest(otherCategory.Id, unit.Id, "CHAIR-001", "Office Chair"));
+        await service.CreateAsync(
+            CreateRequest(category.Id, unit.Id, "MON-001", "Office Monitor"));
+
+        var result = await service.GetAllAsync(
+            new ProductListQuery(CategoryId: otherCategory.Id, Page: 1, Limit: 1));
+
+        Assert.Equal([expected.Id], result.Items.Select(item => item.Id));
+        Assert.Equal(1, result.TotalItems);
+        Assert.Equal(1, result.TotalPages);
+        Assert.False(result.HasPreviousPage);
+        Assert.False(result.HasNextPage);
+    }
+
+    [Fact]
+    public async Task GetAllAsync_PaginatesUsingStableNameOrderingAndReturnsEmptyBeyondLastPage()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var (category, unit) = await SeedReferencesAsync(dbContext);
+        var service = CreateService(dbContext);
+        await service.CreateAsync(CreateRequest(category.Id, unit.Id, "Z-001", "Zulu"));
+        await service.CreateAsync(CreateRequest(category.Id, unit.Id, "A-001", "Alpha"));
+        await service.CreateAsync(CreateRequest(category.Id, unit.Id, "B-001", "Beta"));
+
+        var secondPage = await service.GetAllAsync(new ProductListQuery(Page: 2, Limit: 2));
+        var beyondLastPage = await service.GetAllAsync(new ProductListQuery(Page: 3, Limit: 2));
+
+        Assert.Equal(["Zulu"], secondPage.Items.Select(item => item.Name));
+        Assert.Equal(3, secondPage.TotalItems);
+        Assert.Equal(2, secondPage.TotalPages);
+        Assert.True(secondPage.HasPreviousPage);
+        Assert.False(secondPage.HasNextPage);
+        Assert.Empty(beyondLastPage.Items);
+        Assert.Equal(3, beyondLastPage.TotalItems);
+    }
+
     private static async Task<(Category Category, Unit Unit)> SeedReferencesAsync(
         AppDbContext dbContext)
     {
@@ -212,9 +287,10 @@ public sealed class ProductServiceTests
     private static CreateProductRequest CreateRequest(
         Guid categoryId,
         Guid unitId,
-        string sku = "LAPTOP-001") =>
+        string sku = "LAPTOP-001",
+        string name = "Laptop") =>
         new(
-            "  Laptop  ",
+            $"  {name}  ",
             $"  {sku}  ",
             "  Product description  ",
             1000,
