@@ -41,19 +41,22 @@ internal sealed class MiniErpApiFactory : WebApplicationFactory<Program>
         });
     }
 
-    public HttpClient CreateAuthenticatedClient()
+    public HttpClient CreateAuthenticatedClient(params string[] roles)
     {
         var client = CreateClient();
         var now = DateTimeOffset.UtcNow;
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
+            new(JwtRegisteredClaimNames.Email, "staff@example.com"),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+        };
+        claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role)));
+
         var token = new JwtSecurityToken(
             issuer: JwtIssuer,
             audience: JwtAudience,
-            claims:
-            [
-                new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
-                new Claim(JwtRegisteredClaimNames.Email, "staff@example.com"),
-                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
-            ],
+            claims: claims,
             notBefore: now.UtcDateTime,
             expires: now.AddMinutes(30).UtcDateTime,
             signingCredentials: new SigningCredentials(
