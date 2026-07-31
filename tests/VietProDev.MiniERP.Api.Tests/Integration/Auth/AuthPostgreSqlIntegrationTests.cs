@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
@@ -12,6 +13,8 @@ using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Auth;
 using VietProDev.MiniERP.Api.Features.Auth.Dtos;
+using VietProDev.MiniERP.Api.Features.Users;
+using VietProDev.MiniERP.Api.Features.Users.Dtos;
 
 namespace VietProDev.MiniERP.Api.Tests.Integration.Auth;
 
@@ -116,6 +119,71 @@ public sealed class AuthPostgreSqlIntegrationTests
         Assert.Equal(SystemRoles.All.Count, roles.Distinct().Count());
     }
 
+    [PostgreSqlFact]
+    public async Task AssignRoleAsync_ConcurrentDuplicateAssignment_RemainsIdempotent()
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var email = $"role-postgresql-{suffix}@example.com";
+        Guid userId;
+        Guid roleId;
+
+        await using (var seedDbContext = CreateDbContext())
+        {
+            await seedDbContext.Database.MigrateAsync();
+            roleId = await seedDbContext.Roles
+                .Where(role => role.Name == SystemRoles.Staff)
+                .Select(role => role.Id)
+                .SingleAsync();
+            userId = Guid.NewGuid();
+            var now = DateTimeOffset.UtcNow;
+            seedDbContext.Users.Add(new User
+            {
+                Id = userId,
+                Email = email,
+                PasswordHash = "NOT_USED_BY_THIS_TEST",
+                IsActive = true,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
+            });
+            await seedDbContext.SaveChangesAsync();
+        }
+
+        try
+        {
+            using var interceptor = new SynchronizingSaveChangesInterceptor(participantCount: 2);
+            await using var firstDbContext = CreateDbContext(interceptor);
+            await using var secondDbContext = CreateDbContext(interceptor);
+            var firstService = new UserRoleService(
+                firstDbContext,
+                NullLogger<UserRoleService>.Instance);
+            var secondService = new UserRoleService(
+                secondDbContext,
+                NullLogger<UserRoleService>.Instance);
+            var request = new AssignRoleRequest(roleId);
+
+            var results = await Task.WhenAll(
+                firstService.AssignRoleAsync(userId, request),
+                secondService.AssignRoleAsync(userId, request));
+
+            Assert.All(results, result =>
+            {
+                Assert.Equal(userId, result.UserId);
+                Assert.Equal(roleId, result.RoleId);
+                Assert.Equal(SystemRoles.Staff, result.RoleName);
+            });
+
+            await using var verificationDbContext = CreateDbContext();
+            Assert.Equal(
+                1,
+                await verificationDbContext.UserRoles.CountAsync(
+                    assignment => assignment.UserId == userId && assignment.RoleId == roleId));
+        }
+        finally
+        {
+            await CleanupUserAsync(email);
+        }
+    }
+
     private static async Task<RegistrationAttempt> CaptureRegistrationAsync(
         Func<Task<UserProfileResponse>> action)
     {
@@ -171,17 +239,21 @@ public sealed class AuthPostgreSqlIntegrationTests
             out _);
     }
 
-    private static AppDbContext CreateDbContext()
+    private static AppDbContext CreateDbContext(IInterceptor? interceptor = null)
     {
         var connectionString = Environment.GetEnvironmentVariable(
             ConnectionStringEnvironmentVariable)
             ?? throw new InvalidOperationException(
                 $"Environment variable '{ConnectionStringEnvironmentVariable}' is not configured.");
-        var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseNpgsql(connectionString)
-            .Options;
+        var optionsBuilder = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql(connectionString);
 
-        return new AppDbContext(options);
+        if (interceptor is not null)
+        {
+            optionsBuilder.AddInterceptors(interceptor);
+        }
+
+        return new AppDbContext(optionsBuilder.Options);
     }
 
     private static async Task CleanupUserAsync(string normalizedEmail)
@@ -219,6 +291,33 @@ public sealed class AuthPostgreSqlIntegrationTests
             string hashedPassword,
             string providedPassword) =>
             innerHasher.VerifyHashedPassword(user, hashedPassword, providedPassword);
+
+        public void Dispose() => barrier.Dispose();
+    }
+
+    private sealed class SynchronizingSaveChangesInterceptor(int participantCount) :
+        SaveChangesInterceptor,
+        IDisposable
+    {
+        private readonly Barrier barrier = new(participantCount);
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            var reachedBarrier = await Task.Run(
+                () => barrier.SignalAndWait(TimeSpan.FromSeconds(10), cancellationToken),
+                cancellationToken);
+
+            if (!reachedBarrier)
+            {
+                throw new TimeoutException(
+                    "Concurrent role assignments did not reach the save barrier.");
+            }
+
+            return result;
+        }
 
         public void Dispose() => barrier.Dispose();
     }

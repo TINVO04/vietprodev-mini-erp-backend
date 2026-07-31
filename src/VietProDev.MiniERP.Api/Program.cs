@@ -26,6 +26,7 @@ using VietProDev.MiniERP.Api.Features.Roles;
 using VietProDev.MiniERP.Api.Features.SalesOrders;
 using VietProDev.MiniERP.Api.Features.Suppliers;
 using VietProDev.MiniERP.Api.Features.Units;
+using VietProDev.MiniERP.Api.Features.Users;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -66,6 +67,7 @@ builder.Services.AddScoped<IRoleService, RoleService>();
 builder.Services.AddScoped<ISalesOrderService, SalesOrderService>();
 builder.Services.AddScoped<ISupplierService, SupplierService>();
 builder.Services.AddScoped<IUnitService, UnitService>();
+builder.Services.AddScoped<IUserRoleService, UserRoleService>();
 
 builder.Services.AddScoped<ValidationActionFilter>();
 builder.Services
