@@ -1,3 +1,4 @@
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Features.Customers.Dtos;
 
 namespace VietProDev.MiniERP.Api.Features.Customers;
@@ -8,7 +9,8 @@ public interface ICustomerService
         CreateCustomerRequest request,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<CustomerResponse>> GetAllAsync(
+    Task<PaginatedResponse<CustomerResponse>> GetAllAsync(
+        CustomerListQuery query,
         CancellationToken cancellationToken = default);
 
     Task<CustomerResponse> GetByIdAsync(

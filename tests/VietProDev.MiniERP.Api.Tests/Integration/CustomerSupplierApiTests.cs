@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.Customers.Dtos;
 using VietProDev.MiniERP.Api.Features.Suppliers.Dtos;
@@ -8,6 +9,45 @@ namespace VietProDev.MiniERP.Api.Tests.Integration;
 
 public sealed class CustomerSupplierApiTests
 {
+    [Fact]
+    public async Task GetCustomers_QueryBindsSearchAndPaginationMetadata()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var expected = await CreateCustomerAsync(client, "Alpha Retail", "0902100001");
+        await CreateCustomerAsync(client, "Beta Retail", "0902100002");
+
+        var response = await client.GetAsync("/api/customers?search=alpha&page=1&limit=1");
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content
+            .ReadFromJsonAsync<ApiResponse<PaginatedResponse<CustomerResponse>>>();
+        var page = Assert.IsType<PaginatedResponse<CustomerResponse>>(body?.Data);
+        Assert.Equal([expected.Id], page.Items.Select(item => item.Id));
+        Assert.Equal(1, page.Page);
+        Assert.Equal(1, page.Limit);
+        Assert.Equal(1, page.TotalItems);
+        Assert.Equal(1, page.TotalPages);
+    }
+
+    [Theory]
+    [InlineData("page=0")]
+    [InlineData("limit=101")]
+    public async Task GetCustomers_InvalidPagination_ReturnsUnifiedBadRequest(string query)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync($"/api/customers?{query}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.NotNull(body.Errors);
+    }
+
     [Fact]
     public async Task CreateCustomer_InvalidEmail_ReturnsBadRequest()
     {
@@ -186,8 +226,8 @@ public sealed class CustomerSupplierApiTests
         response.EnsureSuccessStatusCode();
 
         var body = await response.Content
-            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<CustomerResponse>>>();
-        return Assert.IsAssignableFrom<IReadOnlyList<CustomerResponse>>(body?.Data);
+            .ReadFromJsonAsync<ApiResponse<PaginatedResponse<CustomerResponse>>>();
+        return Assert.IsType<PaginatedResponse<CustomerResponse>>(body?.Data).Items;
     }
 
     private static async Task<SupplierResponse> CreateSupplierAsync(

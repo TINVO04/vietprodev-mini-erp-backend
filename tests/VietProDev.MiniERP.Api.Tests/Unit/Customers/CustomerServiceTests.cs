@@ -138,7 +138,8 @@ public sealed class CustomerServiceTests
         Assert.False(persistedCustomer.IsActive);
         Assert.Equal(customer.Phone, persistedCustomer.Phone);
         await Assert.ThrowsAsync<NotFoundException>(() => service.GetByIdAsync(customer.Id));
-        Assert.DoesNotContain(await service.GetAllAsync(), item => item.Id == customer.Id);
+        var page = await service.GetAllAsync(new CustomerListQuery());
+        Assert.DoesNotContain(page.Items, item => item.Id == customer.Id);
     }
 
     [Fact]
@@ -155,6 +156,58 @@ public sealed class CustomerServiceTests
             service.CreateAsync(new CreateCustomerRequest("Customer Two", null, phone, null)));
 
         Assert.Equal("Customer phone already exists.", exception.Message);
+    }
+
+    [Fact]
+    public async Task GetAllAsync_SearchMatchesNameEmailOrPhoneAndExcludesInactiveCustomers()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+        var nameMatch = await service.CreateAsync(
+            new CreateCustomerRequest("Alpha Retail", null, "0903000001", null));
+        var emailMatch = await service.CreateAsync(
+            new CreateCustomerRequest(
+                "Beta Retail",
+                "sales@special-example.com",
+                "0903000002",
+                null));
+        var phoneMatch = await service.CreateAsync(
+            new CreateCustomerRequest("Gamma Retail", null, "0903999999", null));
+        var inactiveMatch = await service.CreateAsync(
+            new CreateCustomerRequest("Alpha Inactive", null, "0903000004", null));
+        await service.DeleteAsync(inactiveMatch.Id);
+
+        var nameResults = await service.GetAllAsync(new CustomerListQuery("  ALPHA  "));
+        var emailResults = await service.GetAllAsync(new CustomerListQuery("SPECIAL-EXAMPLE"));
+        var phoneResults = await service.GetAllAsync(new CustomerListQuery("999999"));
+
+        Assert.Equal([nameMatch.Id], nameResults.Items.Select(item => item.Id));
+        Assert.Equal([emailMatch.Id], emailResults.Items.Select(item => item.Id));
+        Assert.Equal([phoneMatch.Id], phoneResults.Items.Select(item => item.Id));
+    }
+
+    [Fact]
+    public async Task GetAllAsync_PaginatesUsingStableNameOrderingAndReturnsMetadata()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var service = CreateService(dbContext);
+        await service.CreateAsync(
+            new CreateCustomerRequest("Zulu Retail", null, "0904000001", null));
+        await service.CreateAsync(
+            new CreateCustomerRequest("Alpha Retail", null, "0904000002", null));
+        await service.CreateAsync(
+            new CreateCustomerRequest("Beta Retail", null, "0904000003", null));
+
+        var secondPage = await service.GetAllAsync(new CustomerListQuery(Page: 2, Limit: 2));
+        var beyondLastPage = await service.GetAllAsync(new CustomerListQuery(Page: 3, Limit: 2));
+
+        Assert.Equal(["Zulu Retail"], secondPage.Items.Select(item => item.Name));
+        Assert.Equal(3, secondPage.TotalItems);
+        Assert.Equal(2, secondPage.TotalPages);
+        Assert.True(secondPage.HasPreviousPage);
+        Assert.False(secondPage.HasNextPage);
+        Assert.Empty(beyondLastPage.Items);
+        Assert.Equal(3, beyondLastPage.TotalItems);
     }
 
     [Fact]

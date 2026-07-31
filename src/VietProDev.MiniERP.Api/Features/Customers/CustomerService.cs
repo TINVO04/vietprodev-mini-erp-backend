@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using VietProDev.MiniERP.Api.Data;
@@ -40,14 +41,45 @@ public sealed class CustomerService(
         return MapToResponse(customer);
     }
 
-    public async Task<IReadOnlyList<CustomerResponse>> GetAllAsync(
+    public async Task<PaginatedResponse<CustomerResponse>> GetAllAsync(
+        CustomerListQuery query,
         CancellationToken cancellationToken = default)
     {
-        return await dbContext.Customers
+        var customers = dbContext.Customers
             .AsNoTracking()
-            .Where(customer => customer.IsActive)
+            .Where(customer => customer.IsActive);
+
+        var search = NormalizeOptional(query.Search);
+        if (search is not null)
+        {
+            if (dbContext.Database.IsNpgsql())
+            {
+                var pattern = $"%{EscapeLikePattern(search)}%";
+                customers = customers.Where(customer =>
+                    EF.Functions.ILike(customer.Name, pattern, "\\") ||
+                    (customer.Email != null &&
+                        EF.Functions.ILike(customer.Email, pattern, "\\")) ||
+                    (customer.Phone != null &&
+                        EF.Functions.ILike(customer.Phone, pattern, "\\")));
+            }
+            else
+            {
+                var normalizedSearch = search.ToLowerInvariant();
+                customers = customers.Where(customer =>
+                    customer.Name.ToLower().Contains(normalizedSearch) ||
+                    (customer.Email != null &&
+                        customer.Email.ToLower().Contains(normalizedSearch)) ||
+                    (customer.Phone != null &&
+                        customer.Phone.ToLower().Contains(normalizedSearch)));
+            }
+        }
+
+        var totalItems = await customers.CountAsync(cancellationToken);
+        var items = await customers
             .OrderBy(customer => customer.Name)
             .ThenBy(customer => customer.Id)
+            .Skip((query.Page - 1) * query.Limit)
+            .Take(query.Limit)
             .Select(customer => new CustomerResponse(
                 customer.Id,
                 customer.Name,
@@ -58,6 +90,12 @@ public sealed class CustomerService(
                 customer.CreatedAtUtc,
                 customer.UpdatedAtUtc))
             .ToListAsync(cancellationToken);
+
+        return PaginatedResponse<CustomerResponse>.Create(
+            items,
+            query.Page,
+            query.Limit,
+            totalItems);
     }
 
     public async Task<CustomerResponse> GetByIdAsync(
@@ -216,6 +254,12 @@ public sealed class CustomerService(
             throw CreatePhoneConflictException();
         }
     }
+
+    private static string EscapeLikePattern(string value) =>
+        value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
 
     private static ConflictException CreatePhoneConflictException() =>
         new(
