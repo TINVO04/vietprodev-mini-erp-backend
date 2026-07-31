@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
+using VietProDev.MiniERP.Api.Common.Authorization;
 using VietProDev.MiniERP.Api.Common.Middleware;
 using VietProDev.MiniERP.Api.Common.OpenApi;
 using VietProDev.MiniERP.Api.Common.Responses;
@@ -130,7 +131,50 @@ builder.Services
             }
         };
     });
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy(
+        AuthorizationPolicies.AdminOnly,
+        policy => policy.RequireRole(SystemRoles.Admin));
+    options.AddPolicy(
+        AuthorizationPolicies.OrderRead,
+        policy => policy.RequireRole(
+            SystemRoles.Admin,
+            SystemRoles.Manager,
+            SystemRoles.Staff,
+            SystemRoles.Accountant));
+    options.AddPolicy(
+        AuthorizationPolicies.OrderCreate,
+        policy => policy.RequireRole(SystemRoles.Admin, SystemRoles.Staff));
+    options.AddPolicy(
+        AuthorizationPolicies.OrderApprove,
+        policy => policy.RequireRole(SystemRoles.Admin, SystemRoles.Manager));
+    options.AddPolicy(
+        AuthorizationPolicies.InventoryRead,
+        policy => policy.RequireRole(SystemRoles.Admin, SystemRoles.Manager, SystemRoles.Staff));
+    options.AddPolicy(
+        AuthorizationPolicies.InventoryWrite,
+        policy => policy.RequireRole(SystemRoles.Admin, SystemRoles.Staff));
+    options.AddPolicy(
+        AuthorizationPolicies.PaymentRead,
+        policy => policy.RequireRole(SystemRoles.Admin, SystemRoles.Manager, SystemRoles.Accountant));
+    options.AddPolicy(
+        AuthorizationPolicies.PaymentCreate,
+        policy => policy.RequireRole(SystemRoles.Admin, SystemRoles.Accountant));
+    options.AddPolicy(
+        AuthorizationPolicies.MasterDataRead,
+        policy => policy.RequireRole(
+            SystemRoles.Admin,
+            SystemRoles.Manager,
+            SystemRoles.Staff,
+            SystemRoles.Accountant));
+    options.AddPolicy(
+        AuthorizationPolicies.MasterDataWrite,
+        policy => policy.RequireRole(SystemRoles.Admin, SystemRoles.Manager));
+    options.AddPolicy(
+        AuthorizationPolicies.ReportRead,
+        policy => policy.RequireRole(SystemRoles.Admin, SystemRoles.Manager, SystemRoles.Accountant));
+});
 builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
