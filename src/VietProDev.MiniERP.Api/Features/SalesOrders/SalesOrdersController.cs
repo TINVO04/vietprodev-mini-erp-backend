@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.SalesOrders.Dtos;
 
@@ -31,14 +32,16 @@ public sealed class SalesOrdersController(ISalesOrderService salesOrderService) 
 
     [HttpGet]
     [ProducesResponseType(
-        typeof(ApiResponse<IReadOnlyList<SalesOrderResponse>>),
+        typeof(ApiResponse<PaginatedResponse<SalesOrderResponse>>),
         StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<IReadOnlyList<SalesOrderResponse>>>> GetAll(
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<ApiResponse<PaginatedResponse<SalesOrderResponse>>>> GetAll(
+        [FromQuery] SalesOrderListQuery query,
         CancellationToken cancellationToken)
     {
-        var salesOrders = await salesOrderService.GetAllAsync(cancellationToken);
+        var salesOrders = await salesOrderService.GetAllAsync(query, cancellationToken);
 
-        return Ok(ApiResponse<IReadOnlyList<SalesOrderResponse>>.SuccessResult(
+        return Ok(ApiResponse<PaginatedResponse<SalesOrderResponse>>.SuccessResult(
             salesOrders,
             "Sales orders retrieved successfully."));
     }

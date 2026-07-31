@@ -326,9 +326,11 @@ public sealed class SalesOrderServiceTests
         await using var dbContext = TestDbContextFactory.Create();
         var service = CreateService(dbContext);
 
-        var results = await service.GetAllAsync();
+        var results = await service.GetAllAsync(new SalesOrderListQuery());
 
-        Assert.Empty(results);
+        Assert.Empty(results.Items);
+        Assert.Equal(0, results.TotalItems);
+        Assert.Equal(0, results.TotalPages);
     }
 
     [Fact]
@@ -353,14 +355,14 @@ public sealed class SalesOrderServiceTests
         await dbContext.SaveChangesAsync();
         var service = CreateService(dbContext);
 
-        var results = await service.GetAllAsync();
+        var results = await service.GetAllAsync(new SalesOrderListQuery());
 
         Assert.Equal(
             [higherIdOrder.Id, lowerIdOrder.Id, earlierOrder.Id],
-            results.Select(order => order.Id).ToArray());
-        Assert.All(results, order => Assert.Equal(customer.Name, order.CustomerName));
-        Assert.All(results, order => Assert.Equal(PaymentStatus.Unpaid, order.PaymentStatus));
-        Assert.All(results, order => Assert.Single(order.Items));
+            results.Items.Select(order => order.Id).ToArray());
+        Assert.All(results.Items, order => Assert.Equal(customer.Name, order.CustomerName));
+        Assert.All(results.Items, order => Assert.Equal(PaymentStatus.Unpaid, order.PaymentStatus));
+        Assert.All(results.Items, order => Assert.Single(order.Items));
     }
 
     [Fact]
@@ -374,9 +376,9 @@ public sealed class SalesOrderServiceTests
         dbContext.ChangeTracker.Clear();
         var service = CreateService(dbContext);
 
-        var results = await service.GetAllAsync();
+        var results = await service.GetAllAsync(new SalesOrderListQuery());
 
-        Assert.Single(results);
+        Assert.Single(results.Items);
         Assert.Empty(dbContext.ChangeTracker.Entries<SalesOrder>());
         Assert.Empty(dbContext.ChangeTracker.Entries<SalesOrderItem>());
     }
@@ -764,6 +766,55 @@ public sealed class SalesOrderServiceTests
         Assert.Equal(product.Name, result.Items.Single().ProductName);
         Assert.Equal(5, (await dbContext.Inventory.SingleAsync()).Quantity);
         Assert.Empty(await dbContext.StockTransactions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task GetAllAsync_StatusAndInclusiveDateRangeFiltersBeforePagination()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var fromDate = DateTimeOffset.UtcNow.AddDays(-2);
+        var toDate = DateTimeOffset.UtcNow.AddDays(-1);
+        var expected = CreateOrder(customer, product, fromDate);
+        expected.Status = SalesOrderStatus.Confirmed;
+        var outsideRange = CreateOrder(customer, product, fromDate.AddTicks(-1));
+        outsideRange.Status = SalesOrderStatus.Confirmed;
+        var wrongStatus = CreateOrder(customer, product, toDate);
+        dbContext.SalesOrders.AddRange(expected, outsideRange, wrongStatus);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var result = await service.GetAllAsync(new SalesOrderListQuery(
+            Status: SalesOrderStatus.Confirmed,
+            FromDate: fromDate,
+            ToDate: toDate,
+            Page: 1,
+            Limit: 1));
+
+        Assert.Equal([expected.Id], result.Items.Select(order => order.Id));
+        Assert.Equal(1, result.TotalItems);
+        Assert.Equal(1, result.TotalPages);
+        Assert.False(result.HasNextPage);
+    }
+
+    [Fact]
+    public async Task GetAllAsync_PageBeyondFilteredResult_ReturnsEmptyItemsWithMetadata()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var customer = await SeedCustomerAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        dbContext.SalesOrders.Add(CreateOrder(customer, product, DateTimeOffset.UtcNow));
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var result = await service.GetAllAsync(new SalesOrderListQuery(Page: 2, Limit: 1));
+
+        Assert.Empty(result.Items);
+        Assert.Equal(1, result.TotalItems);
+        Assert.Equal(1, result.TotalPages);
+        Assert.True(result.HasPreviousPage);
+        Assert.False(result.HasNextPage);
     }
 
     private static CreateSalesOrderRequest CreateRequest(
