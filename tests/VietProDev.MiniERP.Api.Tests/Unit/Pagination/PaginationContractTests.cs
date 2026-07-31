@@ -4,6 +4,8 @@ using VietProDev.MiniERP.Api.Features.Customers.Dtos;
 using VietProDev.MiniERP.Api.Features.Customers.Validators;
 using VietProDev.MiniERP.Api.Features.Products.Dtos;
 using VietProDev.MiniERP.Api.Features.Products.Validators;
+using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
+using VietProDev.MiniERP.Api.Features.PurchaseOrders.Validators;
 using VietProDev.MiniERP.Api.Features.SalesOrders.Dtos;
 using VietProDev.MiniERP.Api.Features.SalesOrders.Validators;
 
@@ -44,7 +46,8 @@ public sealed class PaginationContractTests
         [
             new ProductListQuery(),
             new CustomerListQuery(),
-            new SalesOrderListQuery()
+            new SalesOrderListQuery(),
+            new PurchaseOrderListQuery()
         ];
 
         Assert.All(queries, query =>
@@ -91,6 +94,19 @@ public sealed class PaginationContractTests
         var result = await validator.ValidateAsync(query);
 
         Assert.Contains(result.Errors, error => error.PropertyName == nameof(query.Status));
+    }
+
+    [Fact]
+    public async Task PurchaseOrderList_ReversedDateRange_IsInvalid()
+    {
+        var validator = new PurchaseOrderListQueryValidator();
+        var query = new PurchaseOrderListQuery(
+            FromDate: new DateTimeOffset(2026, 7, 30, 0, 0, 0, TimeSpan.Zero),
+            ToDate: new DateTimeOffset(2026, 7, 29, 23, 59, 59, TimeSpan.Zero));
+
+        var result = await validator.ValidateAsync(query);
+
+        Assert.Contains(result.Errors, error => error.PropertyName == nameof(query.ToDate));
     }
 
     [Fact]
