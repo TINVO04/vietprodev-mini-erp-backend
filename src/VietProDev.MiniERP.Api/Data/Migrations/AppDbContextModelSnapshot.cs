@@ -108,6 +108,56 @@ namespace VietProDev.MiniERP.Api.Data.Migrations
                     b.ToTable("customers", (string)null);
                 });
 
+            modelBuilder.Entity("VietProDev.MiniERP.Api.Data.Entities.DailySummary", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("ConfirmedSalesOrderCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("confirmed_sales_order_count");
+
+                    b.Property<DateTimeOffset>("GeneratedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("generated_at_utc");
+
+                    b.Property<int>("LowStockProductCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("low_stock_product_count");
+
+                    b.Property<int>("PaymentCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("payment_count");
+
+                    b.Property<decimal>("Revenue")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("revenue");
+
+                    b.Property<DateOnly>("SummaryDate")
+                        .HasColumnType("date")
+                        .HasColumnName("summary_date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SummaryDate")
+                        .IsUnique()
+                        .HasDatabaseName("ux_daily_summaries_summary_date");
+
+                    b.ToTable("daily_summaries", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_daily_summaries_confirmed_sales_order_count_non_negative", "\"confirmed_sales_order_count\" >= 0");
+
+                            t.HasCheckConstraint("ck_daily_summaries_low_stock_product_count_non_negative", "\"low_stock_product_count\" >= 0");
+
+                            t.HasCheckConstraint("ck_daily_summaries_payment_count_non_negative", "\"payment_count\" >= 0");
+
+                            t.HasCheckConstraint("ck_daily_summaries_revenue_non_negative", "\"revenue\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("VietProDev.MiniERP.Api.Data.Entities.Inventory", b =>
                 {
                     b.Property<Guid>("Id")
