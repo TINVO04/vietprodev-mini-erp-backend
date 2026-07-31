@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS "__EFMigrationsHistory" (
+﻿CREATE TABLE IF NOT EXISTS "__EFMigrationsHistory" (
     "MigrationId" character varying(150) NOT NULL,
     "ProductVersion" character varying(32) NOT NULL,
     CONSTRAINT "PK___EFMigrationsHistory" PRIMARY KEY ("MigrationId")
@@ -505,7 +505,8 @@ BEGIN
     END IF;
 END $EF$;
 COMMIT;
-﻿START TRANSACTION;
+
+START TRANSACTION;
 
 
 DO $EF$
@@ -641,7 +642,8 @@ BEGIN
     END IF;
 END $EF$;
 COMMIT;
-﻿START TRANSACTION;
+
+START TRANSACTION;
 
 
 DO $EF$
@@ -718,6 +720,45 @@ BEGIN
     IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260731035530_SeedCanonicalSystemRoles') THEN
     INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
     VALUES ('20260731035530_SeedCanonicalSystemRoles', '8.0.22');
+    END IF;
+END $EF$;
+COMMIT;
+
+START TRANSACTION;
+
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260731062222_AddDailySummaries') THEN
+    CREATE TABLE daily_summaries (
+        id uuid NOT NULL,
+        summary_date date NOT NULL,
+        revenue numeric(18,2) NOT NULL,
+        payment_count integer NOT NULL,
+        confirmed_sales_order_count integer NOT NULL,
+        low_stock_product_count integer NOT NULL,
+        generated_at_utc timestamp with time zone NOT NULL,
+        CONSTRAINT "PK_daily_summaries" PRIMARY KEY (id),
+        CONSTRAINT ck_daily_summaries_confirmed_sales_order_count_non_negative CHECK ("confirmed_sales_order_count" >= 0),
+        CONSTRAINT ck_daily_summaries_low_stock_product_count_non_negative CHECK ("low_stock_product_count" >= 0),
+        CONSTRAINT ck_daily_summaries_payment_count_non_negative CHECK ("payment_count" >= 0),
+        CONSTRAINT ck_daily_summaries_revenue_non_negative CHECK ("revenue" >= 0)
+    );
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260731062222_AddDailySummaries') THEN
+    CREATE UNIQUE INDEX ux_daily_summaries_summary_date ON daily_summaries (summary_date);
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260731062222_AddDailySummaries') THEN
+    INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+    VALUES ('20260731062222_AddDailySummaries', '8.0.22');
     END IF;
 END $EF$;
 COMMIT;

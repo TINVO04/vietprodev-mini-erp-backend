@@ -19,9 +19,11 @@ using VietProDev.MiniERP.Api.Features.Auth;
 using VietProDev.MiniERP.Api.Features.Categories;
 using VietProDev.MiniERP.Api.Features.Customers;
 using VietProDev.MiniERP.Api.Features.Inventory;
+using VietProDev.MiniERP.Api.Features.Jobs;
 using VietProDev.MiniERP.Api.Features.Payments;
 using VietProDev.MiniERP.Api.Features.Products;
 using VietProDev.MiniERP.Api.Features.PurchaseOrders;
+using VietProDev.MiniERP.Api.Features.Reports;
 using VietProDev.MiniERP.Api.Features.Roles;
 using VietProDev.MiniERP.Api.Features.SalesOrders;
 using VietProDev.MiniERP.Api.Features.Suppliers;
@@ -52,6 +54,26 @@ builder.Services.AddOptions<JwtOptions>()
         $"JWT expiration must be between 1 and {JwtOptions.MaximumExpirationMinutes} minutes.")
     .ValidateOnStart();
 
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddOptions<ReportOptions>()
+    .Bind(builder.Configuration.GetSection(ReportOptions.SectionName))
+    .Validate(
+        options => options.LowStockThreshold >= 0,
+        "Low-stock threshold must be greater than or equal to zero.")
+    .Validate(
+        options => options.LowStockThreshold <= ReportOptions.MaximumLowStockThreshold,
+        "Low-stock threshold exceeds the supported numeric(18,3) range.")
+    .Validate(
+        options => decimal.Round(options.LowStockThreshold, 3) == options.LowStockThreshold,
+        "Low-stock threshold cannot contain more than three decimal places.")
+    .ValidateOnStart();
+builder.Services.AddOptions<DailySummaryJobOptions>()
+    .Bind(builder.Configuration.GetSection(DailySummaryJobOptions.SectionName))
+    .Validate(
+        options => options.RunAtUtc >= TimeSpan.Zero && options.RunAtUtc < TimeSpan.FromDays(1),
+        "Daily summary run time must be within a UTC day.")
+    .ValidateOnStart();
+
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(databaseConnectionString));
 builder.Services.AddScoped<IAuthService, AuthService>();
@@ -60,9 +82,14 @@ builder.Services.AddSingleton<ITokenService, JwtTokenService>();
 builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<ICustomerService, CustomerService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
+builder.Services.AddScoped<IDailySummaryService, DailySummaryService>();
+builder.Services.AddScoped<IDailySummaryJobRunner, DailySummaryJobRunner>();
+builder.Services.AddSingleton<IDailySummaryJobSchedule, DailySummaryJobSchedule>();
+builder.Services.AddHostedService<DailySummaryBackgroundService>();
 builder.Services.AddScoped<IPaymentService, PaymentService>();
 builder.Services.AddScoped<IProductService, ProductService>();
 builder.Services.AddScoped<IPurchaseOrderService, PurchaseOrderService>();
+builder.Services.AddScoped<IReportService, ReportService>();
 builder.Services.AddScoped<IRoleService, RoleService>();
 builder.Services.AddScoped<ISalesOrderService, SalesOrderService>();
 builder.Services.AddScoped<ISupplierService, SupplierService>();
