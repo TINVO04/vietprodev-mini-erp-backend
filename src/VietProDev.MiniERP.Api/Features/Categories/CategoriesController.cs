@@ -1,14 +1,20 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VietProDev.MiniERP.Api.Common.Authorization;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.Categories.Dtos;
 
 namespace VietProDev.MiniERP.Api.Features.Categories;
 
 [ApiController]
+[Authorize]
 [Route("api/categories")]
+[ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
 public sealed class CategoriesController(ICategoryService categoryService) : ControllerBase
 {
     [HttpPost]
+    [Authorize(Policy = AuthorizationPolicies.MasterDataWrite)]
     [ProducesResponseType(typeof(ApiResponse<CategoryResponse>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
@@ -25,6 +31,7 @@ public sealed class CategoriesController(ICategoryService categoryService) : Con
     }
 
     [HttpGet]
+    [Authorize(Policy = AuthorizationPolicies.MasterDataRead)]
     [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<CategoryResponse>>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<CategoryResponse>>>> GetAll(
         CancellationToken cancellationToken)
@@ -37,6 +44,7 @@ public sealed class CategoriesController(ICategoryService categoryService) : Con
     }
 
     [HttpGet("{id:guid}")]
+    [Authorize(Policy = AuthorizationPolicies.MasterDataRead)]
     [ProducesResponseType(typeof(ApiResponse<CategoryResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<CategoryResponse>>> GetById(
@@ -51,6 +59,7 @@ public sealed class CategoriesController(ICategoryService categoryService) : Con
     }
 
     [HttpPut("{id:guid}")]
+    [Authorize(Policy = AuthorizationPolicies.MasterDataWrite)]
     [ProducesResponseType(typeof(ApiResponse<CategoryResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
@@ -68,6 +77,7 @@ public sealed class CategoriesController(ICategoryService categoryService) : Con
     }
 
     [HttpDelete("{id:guid}")]
+    [Authorize(Policy = AuthorizationPolicies.MasterDataWrite)]
     [ProducesResponseType(typeof(ApiResponse<Guid>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]

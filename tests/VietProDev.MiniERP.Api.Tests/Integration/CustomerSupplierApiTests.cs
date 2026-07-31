@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using VietProDev.MiniERP.Api.Common.Pagination;
+using VietProDev.MiniERP.Api.Common.Authorization;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.Customers.Dtos;
 using VietProDev.MiniERP.Api.Features.Suppliers.Dtos;
@@ -13,7 +14,7 @@ public sealed class CustomerSupplierApiTests
     public async Task GetCustomers_QueryBindsSearchAndPaginationMetadata()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var expected = await CreateCustomerAsync(client, "Alpha Retail", "0902100001");
         await CreateCustomerAsync(client, "Beta Retail", "0902100002");
 
@@ -36,7 +37,7 @@ public sealed class CustomerSupplierApiTests
     public async Task GetCustomers_InvalidPagination_ReturnsUnifiedBadRequest(string query)
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
 
         var response = await client.GetAsync($"/api/customers?{query}");
 
@@ -52,7 +53,7 @@ public sealed class CustomerSupplierApiTests
     public async Task CreateCustomer_InvalidEmail_ReturnsBadRequest()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
 
         var response = await client.PostAsJsonAsync(
             "/api/customers",
@@ -71,7 +72,7 @@ public sealed class CustomerSupplierApiTests
     public async Task CreateCustomer_DuplicatePhone_ReturnsConflict()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         const string phone = "0902000001";
 
         var firstResponse = await client.PostAsJsonAsync(
@@ -96,7 +97,7 @@ public sealed class CustomerSupplierApiTests
     public async Task DeleteCustomer_ReferencedBySalesOrder_ReturnsConflict()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var customer = await CreateCustomerAsync(client, "Customer One", "0902000002");
         await factory.AddSalesOrderAsync(customer.Id);
 
@@ -114,7 +115,7 @@ public sealed class CustomerSupplierApiTests
     public async Task DeleteCustomer_UnreferencedCustomer_RemovesCustomerFromActiveList()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var customer = await CreateCustomerAsync(client, "Customer One", "0902000003");
 
         var deleteResponse = await client.DeleteAsync($"/api/customers/{customer.Id}");
@@ -131,7 +132,7 @@ public sealed class CustomerSupplierApiTests
     public async Task CreateSupplier_InvalidEmail_ReturnsBadRequest()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
 
         var response = await client.PostAsJsonAsync(
             "/api/suppliers",
@@ -150,7 +151,7 @@ public sealed class CustomerSupplierApiTests
     public async Task CreateSupplier_DuplicatePhone_ReturnsConflict()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         const string phone = "0912000001";
 
         var firstResponse = await client.PostAsJsonAsync(
@@ -175,7 +176,7 @@ public sealed class CustomerSupplierApiTests
     public async Task DeleteSupplier_ReferencedByPurchaseOrder_ReturnsConflict()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var supplier = await CreateSupplierAsync(client, "Supplier One", "0912000002");
         await factory.AddPurchaseOrderAsync(supplier.Id);
 
@@ -193,7 +194,7 @@ public sealed class CustomerSupplierApiTests
     public async Task DeleteSupplier_UnreferencedSupplier_RemovesSupplierFromActiveList()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var supplier = await CreateSupplierAsync(client, "Supplier One", "0912000003");
 
         var deleteResponse = await client.DeleteAsync($"/api/suppliers/{supplier.Id}");

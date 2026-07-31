@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VietProDev.MiniERP.Api.Common.Authorization;
 using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.SalesOrders.Dtos;
@@ -14,6 +15,7 @@ namespace VietProDev.MiniERP.Api.Features.SalesOrders;
 public sealed class SalesOrdersController(ISalesOrderService salesOrderService) : ControllerBase
 {
     [HttpPost]
+    [Authorize(Policy = AuthorizationPolicies.OrderCreate)]
     [ProducesResponseType(typeof(ApiResponse<SalesOrderResponse>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
@@ -31,6 +33,7 @@ public sealed class SalesOrdersController(ISalesOrderService salesOrderService) 
     }
 
     [HttpGet]
+    [Authorize(Policy = AuthorizationPolicies.OrderRead)]
     [ProducesResponseType(
         typeof(ApiResponse<PaginatedResponse<SalesOrderResponse>>),
         StatusCodes.Status200OK)]
@@ -47,6 +50,7 @@ public sealed class SalesOrdersController(ISalesOrderService salesOrderService) 
     }
 
     [HttpGet("{id:guid}")]
+    [Authorize(Policy = AuthorizationPolicies.OrderRead)]
     [ProducesResponseType(typeof(ApiResponse<SalesOrderResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<SalesOrderResponse>>> GetById(
@@ -61,6 +65,7 @@ public sealed class SalesOrdersController(ISalesOrderService salesOrderService) 
     }
 
     [HttpPost("{id:guid}/confirm")]
+    [Authorize(Policy = AuthorizationPolicies.OrderApprove)]
     [ProducesResponseType(typeof(ApiResponse<SalesOrderResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
@@ -76,6 +81,7 @@ public sealed class SalesOrdersController(ISalesOrderService salesOrderService) 
     }
 
     [HttpPost("{id:guid}/cancel")]
+    [Authorize(Policy = AuthorizationPolicies.OrderApprove)]
     [ProducesResponseType(typeof(ApiResponse<SalesOrderResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]

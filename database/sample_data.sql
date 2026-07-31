@@ -6,8 +6,10 @@ BEGIN;
 
 INSERT INTO roles (id, name, description)
 VALUES
-    ('10000000-0000-0000-0000-000000000001', 'Admin', 'Quản trị hệ thống'),
-    ('10000000-0000-0000-0000-000000000002', 'Staff', 'Nhân viên vận hành')
+    ('10000000-0000-0000-0000-000000000001', 'ADMIN', 'Toàn quyền hệ thống'),
+    ('10000000-0000-0000-0000-000000000002', 'STAFF', 'Tạo đơn bán, nhập hàng và xem tồn kho'),
+    ('10000000-0000-0000-0000-000000000003', 'ACCOUNTANT', 'Xem thanh toán, công nợ và báo cáo'),
+    ('10000000-0000-0000-0000-000000000004', 'MANAGER', 'Xem báo cáo và duyệt đơn')
 ON CONFLICT (name) DO UPDATE
 SET description = EXCLUDED.description;
 
@@ -39,7 +41,7 @@ SELECT
     role_record.id,
     TIMESTAMPTZ '2026-01-01 00:00:00+00'
 FROM users AS user_record
-JOIN roles AS role_record ON role_record.name = 'Admin'
+JOIN roles AS role_record ON role_record.name = 'ADMIN'
 WHERE user_record.email = 'admin@example.invalid'
 ON CONFLICT (user_id, role_id) DO NOTHING;
 

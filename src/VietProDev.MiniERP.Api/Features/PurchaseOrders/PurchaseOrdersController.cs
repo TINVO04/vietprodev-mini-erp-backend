@@ -1,4 +1,6 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VietProDev.MiniERP.Api.Common.Authorization;
 using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
@@ -6,10 +8,14 @@ using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
 namespace VietProDev.MiniERP.Api.Features.PurchaseOrders;
 
 [ApiController]
+[Authorize]
 [Route("api/purchase-orders")]
+[ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
 public sealed class PurchaseOrdersController(IPurchaseOrderService purchaseOrderService) : ControllerBase
 {
     [HttpPost]
+    [Authorize(Policy = AuthorizationPolicies.OrderCreate)]
     [ProducesResponseType(typeof(ApiResponse<PurchaseOrderResponse>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
@@ -27,6 +33,7 @@ public sealed class PurchaseOrdersController(IPurchaseOrderService purchaseOrder
     }
 
     [HttpGet]
+    [Authorize(Policy = AuthorizationPolicies.OrderRead)]
     [ProducesResponseType(
         typeof(ApiResponse<PaginatedResponse<PurchaseOrderResponse>>),
         StatusCodes.Status200OK)]
@@ -43,6 +50,7 @@ public sealed class PurchaseOrdersController(IPurchaseOrderService purchaseOrder
     }
 
     [HttpGet("{id:guid}")]
+    [Authorize(Policy = AuthorizationPolicies.OrderRead)]
     [ProducesResponseType(typeof(ApiResponse<PurchaseOrderResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<PurchaseOrderResponse>>> GetById(
@@ -57,6 +65,7 @@ public sealed class PurchaseOrdersController(IPurchaseOrderService purchaseOrder
     }
 
     [HttpPost("{id:guid}/confirm")]
+    [Authorize(Policy = AuthorizationPolicies.OrderApprove)]
     [ProducesResponseType(typeof(ApiResponse<PurchaseOrderResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
@@ -72,6 +81,7 @@ public sealed class PurchaseOrdersController(IPurchaseOrderService purchaseOrder
     }
 
     [HttpPost("{id:guid}/cancel")]
+    [Authorize(Policy = AuthorizationPolicies.OrderApprove)]
     [ProducesResponseType(typeof(ApiResponse<PurchaseOrderResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
