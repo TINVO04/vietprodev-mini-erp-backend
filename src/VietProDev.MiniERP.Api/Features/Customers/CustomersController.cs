@@ -1,4 +1,6 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VietProDev.MiniERP.Api.Common.Authorization;
 using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.Customers.Dtos;
@@ -6,10 +8,14 @@ using VietProDev.MiniERP.Api.Features.Customers.Dtos;
 namespace VietProDev.MiniERP.Api.Features.Customers;
 
 [ApiController]
+[Authorize]
 [Route("api/customers")]
+[ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
 public sealed class CustomersController(ICustomerService customerService) : ControllerBase
 {
     [HttpPost]
+    [Authorize(Policy = AuthorizationPolicies.MasterDataWrite)]
     [ProducesResponseType(typeof(ApiResponse<CustomerResponse>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
@@ -26,6 +32,7 @@ public sealed class CustomersController(ICustomerService customerService) : Cont
     }
 
     [HttpGet]
+    [Authorize(Policy = AuthorizationPolicies.MasterDataRead)]
     [ProducesResponseType(
         typeof(ApiResponse<PaginatedResponse<CustomerResponse>>),
         StatusCodes.Status200OK)]
@@ -42,6 +49,7 @@ public sealed class CustomersController(ICustomerService customerService) : Cont
     }
 
     [HttpGet("{id:guid}")]
+    [Authorize(Policy = AuthorizationPolicies.MasterDataRead)]
     [ProducesResponseType(typeof(ApiResponse<CustomerResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<CustomerResponse>>> GetById(
@@ -56,6 +64,7 @@ public sealed class CustomersController(ICustomerService customerService) : Cont
     }
 
     [HttpPut("{id:guid}")]
+    [Authorize(Policy = AuthorizationPolicies.MasterDataWrite)]
     [ProducesResponseType(typeof(ApiResponse<CustomerResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
@@ -73,6 +82,7 @@ public sealed class CustomersController(ICustomerService customerService) : Cont
     }
 
     [HttpDelete("{id:guid}")]
+    [Authorize(Policy = AuthorizationPolicies.MasterDataWrite)]
     [ProducesResponseType(typeof(ApiResponse<Guid>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
