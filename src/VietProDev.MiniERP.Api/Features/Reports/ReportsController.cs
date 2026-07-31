@@ -27,4 +27,19 @@ public sealed class ReportsController(IReportService reportService) : Controller
             report,
             "Revenue report retrieved successfully."));
     }
+
+    [HttpGet("inventory-low-stock")]
+    [Authorize(Policy = AuthorizationPolicies.ReportRead)]
+    [ProducesResponseType(
+        typeof(ApiResponse<IReadOnlyList<LowStockProductResponse>>),
+        StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<LowStockProductResponse>>>>
+        GetLowStock(CancellationToken cancellationToken)
+    {
+        var report = await reportService.GetLowStockAsync(cancellationToken);
+
+        return Ok(ApiResponse<IReadOnlyList<LowStockProductResponse>>.SuccessResult(
+            report,
+            "Low-stock inventory report retrieved successfully."));
+    }
 }

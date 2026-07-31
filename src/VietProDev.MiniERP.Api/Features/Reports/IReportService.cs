@@ -7,4 +7,7 @@ public interface IReportService
     Task<RevenueReportResponse> GetRevenueAsync(
         RevenueReportQuery query,
         CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<LowStockProductResponse>> GetLowStockAsync(
+        CancellationToken cancellationToken = default);
 }

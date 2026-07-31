@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Options;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Reports;
@@ -61,7 +62,7 @@ public sealed class RevenueReportTests
         AddPayment(dbContext, secondOrder, 30m, new DateTimeOffset(2026, 8, 1, 23, 59, 59, TimeSpan.Zero));
         AddPayment(dbContext, secondOrder, 99m, new DateTimeOffset(2026, 8, 2, 0, 0, 0, TimeSpan.Zero));
         await dbContext.SaveChangesAsync();
-        var service = new ReportService(dbContext);
+        var service = CreateService(dbContext);
 
         var result = await service.GetRevenueAsync(new RevenueReportQuery(
             new DateOnly(2026, 7, 30),
@@ -103,7 +104,7 @@ public sealed class RevenueReportTests
         AddPayment(dbContext, order, 10m, new DateTimeOffset(2026, 7, 30, 9, 0, 0, TimeSpan.Zero));
         AddPayment(dbContext, order, 20m, new DateTimeOffset(2026, 7, 31, 9, 0, 0, TimeSpan.Zero));
         await dbContext.SaveChangesAsync();
-        var service = new ReportService(dbContext);
+        var service = CreateService(dbContext);
 
         var result = await service.GetRevenueAsync(new RevenueReportQuery(
             new DateOnly(2026, 7, 30),
@@ -112,6 +113,9 @@ public sealed class RevenueReportTests
         Assert.Equal(1, result.PaidSalesOrderCount);
         Assert.All(result.DailyRevenue, item => Assert.Equal(1, item.PaidSalesOrderCount));
     }
+
+    private static ReportService CreateService(AppDbContext dbContext) =>
+        new(dbContext, Options.Create(new ReportOptions()));
 
     private static SalesOrder AddOrder(
         AppDbContext dbContext,

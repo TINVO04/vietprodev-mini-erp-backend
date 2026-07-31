@@ -53,6 +53,19 @@ builder.Services.AddOptions<JwtOptions>()
         $"JWT expiration must be between 1 and {JwtOptions.MaximumExpirationMinutes} minutes.")
     .ValidateOnStart();
 
+builder.Services.AddOptions<ReportOptions>()
+    .Bind(builder.Configuration.GetSection(ReportOptions.SectionName))
+    .Validate(
+        options => options.LowStockThreshold >= 0,
+        "Low-stock threshold must be greater than or equal to zero.")
+    .Validate(
+        options => options.LowStockThreshold <= ReportOptions.MaximumLowStockThreshold,
+        "Low-stock threshold exceeds the supported numeric(18,3) range.")
+    .Validate(
+        options => decimal.Round(options.LowStockThreshold, 3) == options.LowStockThreshold,
+        "Low-stock threshold cannot contain more than three decimal places.")
+    .ValidateOnStart();
+
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(databaseConnectionString));
 builder.Services.AddScoped<IAuthService, AuthService>();

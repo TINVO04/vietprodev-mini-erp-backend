@@ -1,11 +1,16 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Features.Reports.Dtos;
 
 namespace VietProDev.MiniERP.Api.Features.Reports;
 
-public sealed class ReportService(AppDbContext dbContext) : IReportService
+public sealed class ReportService(
+    AppDbContext dbContext,
+    IOptions<ReportOptions> options) : IReportService
 {
+    private readonly decimal lowStockThreshold = options.Value.LowStockThreshold;
+
     public async Task<RevenueReportResponse> GetRevenueAsync(
         RevenueReportQuery query,
         CancellationToken cancellationToken = default)
@@ -67,6 +72,28 @@ public sealed class ReportService(AppDbContext dbContext) : IReportService
             paidSalesOrderCount,
             dailyRevenue);
     }
+
+    public async Task<IReadOnlyList<LowStockProductResponse>> GetLowStockAsync(
+        CancellationToken cancellationToken = default) =>
+        await dbContext.Products
+            .AsNoTracking()
+            .Where(product =>
+                product.IsActive &&
+                (product.Inventory == null ||
+                    product.Inventory.Quantity <= lowStockThreshold))
+            .OrderBy(product => product.Inventory == null ? 0 : product.Inventory.Quantity)
+            .ThenBy(product => product.Sku)
+            .ThenBy(product => product.Id)
+            .Select(product => new LowStockProductResponse(
+                product.Id,
+                product.Sku,
+                product.Name,
+                product.UnitId,
+                product.Unit.Name,
+                product.Unit.Symbol,
+                product.Inventory == null ? 0 : product.Inventory.Quantity,
+                lowStockThreshold))
+            .ToListAsync(cancellationToken);
 
     private static DateTimeOffset ToStartOfUtcDay(DateOnly date) =>
         new(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
