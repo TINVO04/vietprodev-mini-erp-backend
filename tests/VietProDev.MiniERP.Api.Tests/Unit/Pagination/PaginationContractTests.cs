@@ -1,8 +1,11 @@
 using VietProDev.MiniERP.Api.Common.Pagination;
+using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Customers.Dtos;
 using VietProDev.MiniERP.Api.Features.Customers.Validators;
 using VietProDev.MiniERP.Api.Features.Products.Dtos;
 using VietProDev.MiniERP.Api.Features.Products.Validators;
+using VietProDev.MiniERP.Api.Features.SalesOrders.Dtos;
+using VietProDev.MiniERP.Api.Features.SalesOrders.Validators;
 
 namespace VietProDev.MiniERP.Api.Tests;
 
@@ -40,7 +43,8 @@ public sealed class PaginationContractTests
         IPaginatedQuery[] queries =
         [
             new ProductListQuery(),
-            new CustomerListQuery()
+            new CustomerListQuery(),
+            new SalesOrderListQuery()
         ];
 
         Assert.All(queries, query =>
@@ -72,6 +76,32 @@ public sealed class PaginationContractTests
     {
         var validator = new CustomerListQueryValidator();
         var query = new CustomerListQuery(Limit: IPaginatedQuery.MaximumLimit);
+
+        var result = await validator.ValidateAsync(query);
+
+        Assert.True(result.IsValid);
+    }
+
+    [Fact]
+    public async Task SalesOrderList_InvalidStatus_IsInvalid()
+    {
+        var validator = new SalesOrderListQueryValidator();
+        var query = new SalesOrderListQuery(Status: (SalesOrderStatus)999);
+
+        var result = await validator.ValidateAsync(query);
+
+        Assert.Contains(result.Errors, error => error.PropertyName == nameof(query.Status));
+    }
+
+    [Fact]
+    public async Task SalesOrderList_EqualDateBoundaries_AreValid()
+    {
+        var validator = new SalesOrderListQueryValidator();
+        var boundary = new DateTimeOffset(2026, 7, 30, 0, 0, 0, TimeSpan.Zero);
+        var query = new SalesOrderListQuery(
+            Status: SalesOrderStatus.Confirmed,
+            FromDate: boundary,
+            ToDate: boundary);
 
         var result = await validator.ValidateAsync(query);
 
