@@ -1,4 +1,6 @@
 using VietProDev.MiniERP.Api.Common.Pagination;
+using VietProDev.MiniERP.Api.Features.Customers.Dtos;
+using VietProDev.MiniERP.Api.Features.Customers.Validators;
 using VietProDev.MiniERP.Api.Features.Products.Dtos;
 using VietProDev.MiniERP.Api.Features.Products.Validators;
 
@@ -37,7 +39,8 @@ public sealed class PaginationContractTests
     {
         IPaginatedQuery[] queries =
         [
-            new ProductListQuery()
+            new ProductListQuery(),
+            new CustomerListQuery()
         ];
 
         Assert.All(queries, query =>
@@ -62,5 +65,16 @@ public sealed class PaginationContractTests
         var result = await validator.ValidateAsync(query);
 
         Assert.Contains(result.Errors, error => error.PropertyName == propertyName);
+    }
+
+    [Fact]
+    public async Task CustomerList_MaximumLimit_IsValid()
+    {
+        var validator = new CustomerListQueryValidator();
+        var query = new CustomerListQuery(Limit: IPaginatedQuery.MaximumLimit);
+
+        var result = await validator.ValidateAsync(query);
+
+        Assert.True(result.IsValid);
     }
 }
