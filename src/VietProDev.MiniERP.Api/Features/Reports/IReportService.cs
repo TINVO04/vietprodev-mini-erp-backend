@@ -1,0 +1,10 @@
+using VietProDev.MiniERP.Api.Features.Reports.Dtos;
+
+namespace VietProDev.MiniERP.Api.Features.Reports;
+
+public interface IReportService
+{
+    Task<RevenueReportResponse> GetRevenueAsync(
+        RevenueReportQuery query,
+        CancellationToken cancellationToken = default);
+}
