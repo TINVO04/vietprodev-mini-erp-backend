@@ -160,7 +160,8 @@ User đích phải tồn tại và đang active; role phải là một trong b�
 | Inventory | `ADMIN`, `MANAGER`, `STAFF` | Import/export: `ADMIN`, `STAFF` | — |
 | Payment | `ADMIN`, `MANAGER`, `ACCOUNTANT` | Create: `ADMIN`, `ACCOUNTANT` | — |
 | Customer/Supplier/Product/Category/Unit | Cả bốn role | `ADMIN`, `MANAGER` | `ADMIN`, `MANAGER` |
-| Report (Challenge 11) | `ADMIN`, `MANAGER`, `ACCOUNTANT` | — | — |
+| Report/Export | `ADMIN`, `MANAGER`, `ACCOUNTANT` | — | — |
+| Daily Summary Job | — | — | Manual run: `ADMIN` |
 
 Phân biệt lỗi authorization:
 
@@ -510,6 +511,70 @@ Response collection nằm trong unified `ApiResponse<T>` và có dạng:
 
 Các query dùng `Count`, stable ordering, `Skip`/`Take` và DTO projection trực tiếp trên database. PostgreSQL bật extension `pg_trgm`; Product/Customer có partial GIN trigram indexes cho substring search và partial B-tree indexes cho active stable ordering. Sales/Purchase Order có composite descending indexes cho status/date/id filter-sort shape. Migration tương ứng là [`20260730115213_AddSearchFilterPaginationIndexes.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260730115213_AddSearchFilterPaginationIndexes.cs).
 
+## Report, export và background job
+
+Challenge 11 cung cấp ba API báo cáo/xuất dữ liệu và một API chạy job thủ công:
+
+```http
+GET  /api/reports/revenue?fromDate=2026-07-01&toDate=2026-07-31
+GET  /api/reports/inventory-low-stock
+GET  /api/reports/sales/export
+POST /api/jobs/daily-summary/run
+```
+
+Ba report endpoints yêu cầu JWT role `ADMIN`, `MANAGER` hoặc `ACCOUNTANT`. API chạy Daily Summary thủ công chỉ cho phép `ADMIN`. Các lỗi 401/403 vẫn dùng unified JSON response; riêng sales export thành công trả file CSV trực tiếp.
+
+### Revenue report
+
+Revenue được tính từ các Payment thực tế theo `Payment.Amount` và `Payment.PaidAtUtc`, không dùng `SalesOrder.TotalAmount`. `fromDate` và `toDate` là ngày UTC bắt buộc, inclusive theo ngày; backend chuyển thành khoảng nửa mở `[fromDate 00:00:00Z, toDate + 1 ngày 00:00:00Z)`. Khoảng ngày không được đảo chiều và tối đa 366 ngày.
+
+Response gồm tổng revenue, số Payment, số Sales Order khác nhau đã được thanh toán và danh sách từng ngày. Ngày không có Payment vẫn xuất hiện với các chỉ số bằng 0. Một Sales Order có Payment ở nhiều ngày chỉ được tính một lần trong `paidSalesOrderCount` toàn khoảng.
+
+### Low-stock report
+
+Low-stock report chỉ trả Product đang active có tồn kho nhỏ hơn hoặc bằng ngưỡng cấu hình. Product chưa có Inventory row được xem là quantity `0`. Ngưỡng mặc định là `10`, dùng tối đa ba chữ số thập phân và có thể cấu hình trong [`appsettings.json`](src/VietProDev.MiniERP.Api/appsettings.json):
+
+```json
+{
+  "Reports": {
+    "LowStockThreshold": 10
+  }
+}
+```
+
+Kết quả được sắp xếp ổn định theo quantity tăng dần, sau đó SKU và Product ID.
+
+### Sales CSV export
+
+Sales export bao gồm mọi Sales Order ở trạng thái Draft, Confirmed hoặc Cancelled, sắp xếp theo `OrderedAtUtc` rồi ID. File dùng UTF-8 BOM, CRLF và RFC 4180 escaping với các cột:
+
+```text
+OrderNumber,CustomerName,Status,PaymentStatus,TotalAmount,OrderedAtUtc,ConfirmedAtUtc,CancelledAtUtc
+```
+
+Số tiền dùng invariant format hai chữ số thập phân; timestamp dùng UTC ISO 8601 round-trip format. Response có content type `text/csv; charset=utf-8` và tên file `sales-report-yyyy-MM-dd.csv`.
+
+### Daily Summary background job
+
+Daily Summary lưu một snapshot gồm revenue, Payment count, confirmed Sales Order count và active low-stock Product count. Job mặc định chạy lúc `01:00:00` UTC mỗi ngày và tổng hợp **ngày UTC trước đó**:
+
+```json
+{
+  "Jobs": {
+    "DailySummary": {
+      "Enabled": true,
+      "RunAtUtc": "01:00:00"
+    }
+  }
+}
+```
+
+Có thể đặt `Enabled` thành `false` để tắt scheduler hoặc đổi `RunAtUtc` sang một thời điểm hợp lệ trong ngày UTC. Hosted service tạo DI scope riêng cho mỗi lần chạy và hỗ trợ shutdown cancellation.
+
+Mỗi ngày chỉ có một row trong bảng `daily_summaries`, được bảo vệ bằng unique index `ux_daily_summaries_summary_date`. Chạy lại cùng ngày sẽ cập nhật row hiện có thay vì tạo duplicate. Manual endpoint dùng cùng runner với scheduler và cũng tổng hợp ngày UTC trước đó.
+
+Runner ghi structured information log khi bắt đầu/thành công. Exception nghiệp vụ hoặc database được ghi bằng `LogError` kèm exception và `SummaryDate`, sau đó được throw lại; cancellation do ứng dụng shutdown không bị ghi sai thành job failure. Schema tương ứng nằm trong migration [`20260731062222_AddDailySummaries.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260731062222_AddDailySummaries.cs).
+
 ## Automated tests
 
 Chạy toàn bộ test:
@@ -518,7 +583,7 @@ Chạy toàn bộ test:
 dotnet test VietProDev.MiniERP.sln --configuration Release
 ```
 
-Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử, Purchase Order, Sales Order, Payment và Search/Filter/Pagination. Listing tests xác minh defaults, boundaries, stable ordering, active-only behavior, query binding, enum/date validation, metadata và unified errors; PostgreSQL evidence xác minh runtime indexes, wildcard-safe case-insensitive search và inclusive combined order filters. Payment có unit/HTTP tests cho validation, business rules, status transitions, stable query ordering và unified response; PostgreSQL tests xác minh atomic save, rollback sau save và concurrent overpayment prevention. Purchase Order và Sales Order có PostgreSQL evidence cho rollback, concurrent transitions, master-data deactivation races, deterministic locking, deadlock safety và order-number uniqueness.
+Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử, Purchase Order, Sales Order, Payment, Search/Filter/Pagination, Report/Export và Daily Summary Job. Listing tests xác minh defaults, boundaries, stable ordering, active-only behavior, query binding, enum/date validation, metadata và unified errors; PostgreSQL evidence xác minh runtime indexes, wildcard-safe case-insensitive search và inclusive combined order filters. Payment có unit/HTTP tests cho validation, business rules, status transitions, stable query ordering và unified response; PostgreSQL tests xác minh atomic save, rollback sau save và concurrent overpayment prevention. Purchase Order và Sales Order có PostgreSQL evidence cho rollback, concurrent transitions, master-data deactivation races, deterministic locking, deadlock safety và order-number uniqueness. Challenge 11 tests bao phủ UTC date boundaries, zero-day revenue, distinct paid orders, missing Inventory, configurable threshold, UTF-8 BOM/RFC 4180 CSV, authorization, scheduler calculation, failure logging, hosted-service recovery, idempotent rerun và unique summary-date index trên PostgreSQL.
 
 PostgreSQL integration tests đọc connection string từ biến môi trường `InventoryIntegrationTests__ConnectionString`. Nếu biến chưa được cấu hình, các test này được đánh dấu skip thay vì dùng connection string hard-code. Có thể nạp connection string đã lưu trong User Secrets vào riêng tiến trình PowerShell hiện tại, chạy test rồi xóa biến môi trường mà không in secret:
 
@@ -545,7 +610,7 @@ finally {
 }
 ```
 
-Không dùng lệnh in giá trị biến môi trường hoặc User Secrets vào log. Payment PostgreSQL suite hiện có 4 test atomicity/rollback/concurrency; full PostgreSQL regression suite có 27 test và bao gồm Sales Order Confirm rollback evidence.
+Không dùng lệnh in giá trị biến môi trường hoặc User Secrets vào log. Payment PostgreSQL suite hiện có 4 test atomicity/rollback/concurrency; full PostgreSQL regression suite có 34 test, bao gồm Sales Order Confirm rollback evidence và 2 test Challenge 11 cho report translation, runtime migration, CSV export, Daily Summary rerun cùng unique index.
 
 ## Health API
 
@@ -586,6 +651,7 @@ Workflow tại [`.github/workflows/dotnet-ci.yml`](.github/workflows/dotnet-ci.y
 
 - Migration ban đầu: [`src/VietProDev.MiniERP.Api/Data/Migrations/20260723042249_InitialDatabaseSchema.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260723042249_InitialDatabaseSchema.cs).
 - Migration search/filter/pagination indexes: [`src/VietProDev.MiniERP.Api/Data/Migrations/20260730115213_AddSearchFilterPaginationIndexes.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260730115213_AddSearchFilterPaginationIndexes.cs).
+- Migration Daily Summary: [`src/VietProDev.MiniERP.Api/Data/Migrations/20260731062222_AddDailySummaries.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260731062222_AddDailySummaries.cs).
 - Schema SQL: [`database/init.sql`](database/init.sql).
 - Sample data: [`database/sample_data.sql`](database/sample_data.sql).
 - Phân tích database và chính sách vòng đời dữ liệu: [`docs/database_analysis.md`](docs/database_analysis.md).
