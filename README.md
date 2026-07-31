@@ -434,6 +434,40 @@ Row lock serialize các request cùng thanh toán cho một Sales Order. Nếu h
 
 Chỉ dùng reference/note giả khi kiểm tra thủ công. Không đưa dữ liệu giao dịch thật, connection string, database password, JWT hoặc access token vào README, issue, Pull Request, log hay screenshot công khai.
 
+## Search, filter và pagination
+
+Bốn collection endpoints hỗ trợ database-side filtering và pagination:
+
+```http
+GET /api/products?search=laptop&categoryId=00000000-0000-0000-0000-000000000000&page=1&limit=20
+GET /api/customers?search=example&page=1&limit=20
+GET /api/sales-orders?status=Confirmed&fromDate=2026-07-01T00:00:00Z&toDate=2026-07-31T23:59:59Z&page=1&limit=20
+GET /api/purchase-orders?status=Confirmed&fromDate=2026-07-01T00:00:00Z&toDate=2026-07-31T23:59:59Z&page=1&limit=20
+```
+
+`page` mặc định là `1`, `limit` mặc định là `20` và giới hạn từ `1` đến `100`. Product chỉ trả dữ liệu active, hỗ trợ tìm không phân biệt hoa thường theo Name/Sku và lọc `categoryId`. Customer chỉ trả dữ liệu active, hỗ trợ tìm theo Name/Email/Phone. Sales Order và Purchase Order hỗ trợ nullable enum `status` cùng inclusive `fromDate`/`toDate`; `fromDate` không được lớn hơn `toDate`. Sales Order endpoints vẫn yêu cầu JWT.
+
+Response collection nằm trong unified `ApiResponse<T>` và có dạng:
+
+```json
+{
+  "success": true,
+  "message": "Products retrieved successfully.",
+  "data": {
+    "items": [],
+    "page": 1,
+    "limit": 20,
+    "totalItems": 0,
+    "totalPages": 0,
+    "hasPreviousPage": false,
+    "hasNextPage": false
+  },
+  "errors": null
+}
+```
+
+Các query dùng `Count`, stable ordering, `Skip`/`Take` và DTO projection trực tiếp trên database. PostgreSQL bật extension `pg_trgm`; Product/Customer có partial GIN trigram indexes cho substring search và partial B-tree indexes cho active stable ordering. Sales/Purchase Order có composite descending indexes cho status/date/id filter-sort shape. Migration tương ứng là [`20260730115213_AddSearchFilterPaginationIndexes.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260730115213_AddSearchFilterPaginationIndexes.cs).
+
 ## Automated tests
 
 Chạy toàn bộ test:
@@ -442,7 +476,7 @@ Chạy toàn bộ test:
 dotnet test VietProDev.MiniERP.sln --configuration Release
 ```
 
-Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử, Purchase Order, Sales Order và Payment. Payment có unit/HTTP tests cho validation, business rules, status transitions, stable query ordering và unified response; PostgreSQL tests xác minh atomic save, rollback sau save và concurrent overpayment prevention. Purchase Order và Sales Order có PostgreSQL evidence cho rollback, concurrent transitions, master-data deactivation races, deterministic locking, deadlock safety và order-number uniqueness.
+Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử, Purchase Order, Sales Order, Payment và Search/Filter/Pagination. Listing tests xác minh defaults, boundaries, stable ordering, active-only behavior, query binding, enum/date validation, metadata và unified errors; PostgreSQL evidence xác minh runtime indexes, wildcard-safe case-insensitive search và inclusive combined order filters. Payment có unit/HTTP tests cho validation, business rules, status transitions, stable query ordering và unified response; PostgreSQL tests xác minh atomic save, rollback sau save và concurrent overpayment prevention. Purchase Order và Sales Order có PostgreSQL evidence cho rollback, concurrent transitions, master-data deactivation races, deterministic locking, deadlock safety và order-number uniqueness.
 
 PostgreSQL integration tests đọc connection string từ biến môi trường `InventoryIntegrationTests__ConnectionString`. Nếu biến chưa được cấu hình, các test này được đánh dấu skip thay vì dùng connection string hard-code. Có thể nạp connection string đã lưu trong User Secrets vào riêng tiến trình PowerShell hiện tại, chạy test rồi xóa biến môi trường mà không in secret:
 
@@ -509,6 +543,7 @@ Workflow tại [`.github/workflows/dotnet-ci.yml`](.github/workflows/dotnet-ci.y
 ## Database artifacts
 
 - Migration ban đầu: [`src/VietProDev.MiniERP.Api/Data/Migrations/20260723042249_InitialDatabaseSchema.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260723042249_InitialDatabaseSchema.cs).
+- Migration search/filter/pagination indexes: [`src/VietProDev.MiniERP.Api/Data/Migrations/20260730115213_AddSearchFilterPaginationIndexes.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260730115213_AddSearchFilterPaginationIndexes.cs).
 - Schema SQL: [`database/init.sql`](database/init.sql).
 - Sample data: [`database/sample_data.sql`](database/sample_data.sql).
 - Phân tích database và chính sách vòng đời dữ liệu: [`docs/database_analysis.md`](docs/database_analysis.md).
