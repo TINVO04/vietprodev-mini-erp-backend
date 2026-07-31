@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
+using VietProDev.MiniERP.Api.Common.Authorization;
 using VietProDev.MiniERP.Api.Common.Exceptions;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
@@ -96,6 +97,23 @@ public sealed class AuthPostgreSqlIntegrationTests
         {
             await CleanupUserAsync(normalizedEmail);
         }
+    }
+
+    [PostgreSqlFact]
+    public async Task CanonicalSystemRoles_AreSeededByMigration()
+    {
+        await using var dbContext = CreateDbContext();
+        await dbContext.Database.MigrateAsync();
+
+        var roles = await dbContext.Roles
+            .AsNoTracking()
+            .Where(role => SystemRoles.All.Contains(role.Name))
+            .OrderBy(role => role.Name)
+            .Select(role => role.Name)
+            .ToListAsync();
+
+        Assert.Equal(SystemRoles.All.OrderBy(role => role), roles);
+        Assert.Equal(SystemRoles.All.Count, roles.Distinct().Count());
     }
 
     private static async Task<RegistrationAttempt> CaptureRegistrationAsync(
