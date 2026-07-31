@@ -1,3 +1,4 @@
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
 
 namespace VietProDev.MiniERP.Api.Features.PurchaseOrders;
@@ -8,7 +9,8 @@ public interface IPurchaseOrderService
         CreatePurchaseOrderRequest request,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<PurchaseOrderResponse>> GetAllAsync(
+    Task<PaginatedResponse<PurchaseOrderResponse>> GetAllAsync(
+        PurchaseOrderListQuery query,
         CancellationToken cancellationToken = default);
 
     Task<PurchaseOrderResponse> GetByIdAsync(

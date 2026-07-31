@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using VietProDev.MiniERP.Api.Common.Exceptions;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
@@ -96,13 +97,33 @@ public sealed class PurchaseOrderService(
         }
     }
 
-    public async Task<IReadOnlyList<PurchaseOrderResponse>> GetAllAsync(
+    public async Task<PaginatedResponse<PurchaseOrderResponse>> GetAllAsync(
+        PurchaseOrderListQuery query,
         CancellationToken cancellationToken = default)
     {
-        return await dbContext.PurchaseOrders
-            .AsNoTracking()
+        var purchaseOrders = dbContext.PurchaseOrders.AsNoTracking();
+
+        if (query.Status.HasValue)
+        {
+            purchaseOrders = purchaseOrders.Where(order => order.Status == query.Status.Value);
+        }
+
+        if (query.FromDate.HasValue)
+        {
+            purchaseOrders = purchaseOrders.Where(order => order.OrderedAtUtc >= query.FromDate.Value);
+        }
+
+        if (query.ToDate.HasValue)
+        {
+            purchaseOrders = purchaseOrders.Where(order => order.OrderedAtUtc <= query.ToDate.Value);
+        }
+
+        var totalItems = await purchaseOrders.CountAsync(cancellationToken);
+        var items = await purchaseOrders
             .OrderByDescending(order => order.OrderedAtUtc)
             .ThenByDescending(order => order.Id)
+            .Skip((query.Page - 1) * query.Limit)
+            .Take(query.Limit)
             .Select(order => new PurchaseOrderResponse(
                 order.Id,
                 order.OrderNumber,
@@ -128,6 +149,12 @@ public sealed class PurchaseOrderService(
                         item.LineTotal))
                     .ToList()))
             .ToListAsync(cancellationToken);
+
+        return PaginatedResponse<PurchaseOrderResponse>.Create(
+            items,
+            query.Page,
+            query.Limit,
+            totalItems);
     }
 
     public async Task<PurchaseOrderResponse> GetByIdAsync(
