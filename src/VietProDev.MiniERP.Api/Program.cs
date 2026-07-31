@@ -67,6 +67,12 @@ builder.Services.AddOptions<ReportOptions>()
         options => decimal.Round(options.LowStockThreshold, 3) == options.LowStockThreshold,
         "Low-stock threshold cannot contain more than three decimal places.")
     .ValidateOnStart();
+builder.Services.AddOptions<DailySummaryJobOptions>()
+    .Bind(builder.Configuration.GetSection(DailySummaryJobOptions.SectionName))
+    .Validate(
+        options => options.RunAtUtc >= TimeSpan.Zero && options.RunAtUtc < TimeSpan.FromDays(1),
+        "Daily summary run time must be within a UTC day.")
+    .ValidateOnStart();
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(databaseConnectionString));
@@ -77,6 +83,9 @@ builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<ICustomerService, CustomerService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
 builder.Services.AddScoped<IDailySummaryService, DailySummaryService>();
+builder.Services.AddScoped<IDailySummaryJobRunner, DailySummaryJobRunner>();
+builder.Services.AddSingleton<IDailySummaryJobSchedule, DailySummaryJobSchedule>();
+builder.Services.AddHostedService<DailySummaryBackgroundService>();
 builder.Services.AddScoped<IPaymentService, PaymentService>();
 builder.Services.AddScoped<IProductService, ProductService>();
 builder.Services.AddScoped<IPurchaseOrderService, PurchaseOrderService>();
