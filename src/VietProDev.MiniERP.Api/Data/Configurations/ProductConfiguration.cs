@@ -71,11 +71,18 @@ public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
             .IsUnique()
             .HasDatabaseName("ux_products_sku");
 
-        builder.HasIndex(product => product.Name)
-            .HasDatabaseName("ix_products_name");
+        builder.HasIndex(product => new { product.Name, product.Id })
+            .HasFilter("\"is_active\"")
+            .HasDatabaseName("ix_products_active_name_id");
 
-        builder.HasIndex(product => product.CategoryId)
-            .HasDatabaseName("ix_products_category_id");
+        builder.HasIndex(product => new
+        {
+            product.CategoryId,
+            product.Name,
+            product.Id
+        })
+            .HasFilter("\"is_active\"")
+            .HasDatabaseName("ix_products_active_category_name_id");
 
         builder.HasIndex(product => product.UnitId)
             .HasDatabaseName("ix_products_unit_id");

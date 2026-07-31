@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using VietProDev.MiniERP.Api.Common.Exceptions;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.SalesOrders.Dtos;
@@ -102,13 +103,33 @@ public sealed class SalesOrderService(
         }
     }
 
-    public async Task<IReadOnlyList<SalesOrderResponse>> GetAllAsync(
+    public async Task<PaginatedResponse<SalesOrderResponse>> GetAllAsync(
+        SalesOrderListQuery query,
         CancellationToken cancellationToken = default)
     {
-        return await dbContext.SalesOrders
-            .AsNoTracking()
+        var salesOrders = dbContext.SalesOrders.AsNoTracking();
+
+        if (query.Status.HasValue)
+        {
+            salesOrders = salesOrders.Where(order => order.Status == query.Status.Value);
+        }
+
+        if (query.FromDate.HasValue)
+        {
+            salesOrders = salesOrders.Where(order => order.OrderedAtUtc >= query.FromDate.Value);
+        }
+
+        if (query.ToDate.HasValue)
+        {
+            salesOrders = salesOrders.Where(order => order.OrderedAtUtc <= query.ToDate.Value);
+        }
+
+        var totalItems = await salesOrders.CountAsync(cancellationToken);
+        var items = await salesOrders
             .OrderByDescending(order => order.OrderedAtUtc)
             .ThenByDescending(order => order.Id)
+            .Skip((query.Page - 1) * query.Limit)
+            .Take(query.Limit)
             .Select(order => new SalesOrderResponse(
                 order.Id,
                 order.OrderNumber,
@@ -135,6 +156,12 @@ public sealed class SalesOrderService(
                         item.LineTotal))
                     .ToList()))
             .ToListAsync(cancellationToken);
+
+        return PaginatedResponse<SalesOrderResponse>.Create(
+            items,
+            query.Page,
+            query.Limit,
+            totalItems);
     }
 
     public async Task<SalesOrderResponse> GetByIdAsync(

@@ -1,3 +1,4 @@
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Features.SalesOrders.Dtos;
 
 namespace VietProDev.MiniERP.Api.Features.SalesOrders;
@@ -8,7 +9,8 @@ public interface ISalesOrderService
         CreateSalesOrderRequest request,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<SalesOrderResponse>> GetAllAsync(
+    Task<PaginatedResponse<SalesOrderResponse>> GetAllAsync(
+        SalesOrderListQuery query,
         CancellationToken cancellationToken = default);
 
     Task<SalesOrderResponse> GetByIdAsync(

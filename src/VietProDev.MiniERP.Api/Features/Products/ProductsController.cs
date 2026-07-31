@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.Products.Dtos;
 
@@ -26,13 +27,17 @@ public sealed class ProductsController(IProductService productService) : Control
     }
 
     [HttpGet]
-    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<ProductResponse>>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<IReadOnlyList<ProductResponse>>>> GetAll(
+    [ProducesResponseType(
+        typeof(ApiResponse<PaginatedResponse<ProductResponse>>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<ApiResponse<PaginatedResponse<ProductResponse>>>> GetAll(
+        [FromQuery] ProductListQuery query,
         CancellationToken cancellationToken)
     {
-        var products = await productService.GetAllAsync(cancellationToken);
+        var products = await productService.GetAllAsync(query, cancellationToken);
 
-        return Ok(ApiResponse<IReadOnlyList<ProductResponse>>.SuccessResult(
+        return Ok(ApiResponse<PaginatedResponse<ProductResponse>>.SuccessResult(
             products,
             "Products retrieved successfully."));
     }

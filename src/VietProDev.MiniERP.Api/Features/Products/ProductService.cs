@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using VietProDev.MiniERP.Api.Common.Exceptions;
@@ -52,14 +53,44 @@ public sealed class ProductService(
         return MapToResponse(product, category, unit);
     }
 
-    public async Task<IReadOnlyList<ProductResponse>> GetAllAsync(
+    public async Task<PaginatedResponse<ProductResponse>> GetAllAsync(
+        ProductListQuery query,
         CancellationToken cancellationToken = default)
     {
-        return await dbContext.Products
+        var products = dbContext.Products
             .AsNoTracking()
-            .Where(product => product.IsActive)
+            .Where(product => product.IsActive);
+
+        var search = NormalizeOptional(query.Search);
+        if (search is not null)
+        {
+            if (dbContext.Database.IsNpgsql())
+            {
+                var pattern = $"%{EscapeLikePattern(search)}%";
+                products = products.Where(product =>
+                    EF.Functions.ILike(product.Name, pattern, "\\") ||
+                    EF.Functions.ILike(product.Sku, pattern, "\\"));
+            }
+            else
+            {
+                var normalizedSearch = search.ToLowerInvariant();
+                products = products.Where(product =>
+                    product.Name.ToLower().Contains(normalizedSearch) ||
+                    product.Sku.ToLower().Contains(normalizedSearch));
+            }
+        }
+
+        if (query.CategoryId.HasValue)
+        {
+            products = products.Where(product => product.CategoryId == query.CategoryId.Value);
+        }
+
+        var totalItems = await products.CountAsync(cancellationToken);
+        var items = await products
             .OrderBy(product => product.Name)
             .ThenBy(product => product.Id)
+            .Skip((query.Page - 1) * query.Limit)
+            .Take(query.Limit)
             .Select(product => new ProductResponse(
                 product.Id,
                 product.Name,
@@ -76,6 +107,12 @@ public sealed class ProductService(
                 product.Unit.Name,
                 product.Unit.Symbol))
             .ToListAsync(cancellationToken);
+
+        return PaginatedResponse<ProductResponse>.Create(
+            items,
+            query.Page,
+            query.Limit,
+            totalItems);
     }
 
     public async Task<ProductResponse> GetByIdAsync(
@@ -291,6 +328,12 @@ public sealed class ProductService(
             throw CreateSkuConflictException();
         }
     }
+
+    private static string EscapeLikePattern(string value) =>
+        value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
 
     private static ConflictException CreateSkuConflictException() =>
         new(

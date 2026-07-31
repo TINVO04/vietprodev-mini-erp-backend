@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.Customers.Dtos;
 
@@ -25,13 +26,17 @@ public sealed class CustomersController(ICustomerService customerService) : Cont
     }
 
     [HttpGet]
-    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<CustomerResponse>>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<IReadOnlyList<CustomerResponse>>>> GetAll(
+    [ProducesResponseType(
+        typeof(ApiResponse<PaginatedResponse<CustomerResponse>>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<ApiResponse<PaginatedResponse<CustomerResponse>>>> GetAll(
+        [FromQuery] CustomerListQuery query,
         CancellationToken cancellationToken)
     {
-        var customers = await customerService.GetAllAsync(cancellationToken);
+        var customers = await customerService.GetAllAsync(query, cancellationToken);
 
-        return Ok(ApiResponse<IReadOnlyList<CustomerResponse>>.SuccessResult(
+        return Ok(ApiResponse<PaginatedResponse<CustomerResponse>>.SuccessResult(
             customers,
             "Customers retrieved successfully."));
     }

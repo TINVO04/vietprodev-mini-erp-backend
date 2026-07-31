@@ -1,3 +1,4 @@
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Features.Products.Dtos;
 
 namespace VietProDev.MiniERP.Api.Features.Products;
@@ -8,7 +9,8 @@ public interface IProductService
         CreateProductRequest request,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<ProductResponse>> GetAllAsync(
+    Task<PaginatedResponse<ProductResponse>> GetAllAsync(
+        ProductListQuery query,
         CancellationToken cancellationToken = default);
 
     Task<ProductResponse> GetByIdAsync(

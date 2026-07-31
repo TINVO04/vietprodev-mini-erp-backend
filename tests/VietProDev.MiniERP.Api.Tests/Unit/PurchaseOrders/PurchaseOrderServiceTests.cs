@@ -201,13 +201,13 @@ public sealed class PurchaseOrderServiceTests
         await dbContext.SaveChangesAsync();
         var service = CreateService(dbContext);
 
-        var results = await service.GetAllAsync();
+        var results = await service.GetAllAsync(new PurchaseOrderListQuery());
 
         Assert.Equal(
             [higherIdOrder.Id, lowerIdOrder.Id, earlierOrder.Id],
-            results.Select(order => order.Id).ToArray());
-        Assert.All(results, order => Assert.Equal(supplier.Name, order.SupplierName));
-        Assert.All(results, order => Assert.Single(order.Items));
+            results.Items.Select(order => order.Id).ToArray());
+        Assert.All(results.Items, order => Assert.Equal(supplier.Name, order.SupplierName));
+        Assert.All(results.Items, order => Assert.Single(order.Items));
     }
 
     [Fact]
@@ -221,9 +221,9 @@ public sealed class PurchaseOrderServiceTests
         dbContext.ChangeTracker.Clear();
         var service = CreateService(dbContext);
 
-        var results = await service.GetAllAsync();
+        var results = await service.GetAllAsync(new PurchaseOrderListQuery());
 
-        Assert.Single(results);
+        Assert.Single(results.Items);
         Assert.Empty(dbContext.ChangeTracker.Entries<PurchaseOrder>());
         Assert.Empty(dbContext.ChangeTracker.Entries<PurchaseOrderItem>());
     }
@@ -471,6 +471,55 @@ public sealed class PurchaseOrderServiceTests
 
         Assert.Equal(1.01m, result.Items.Single().LineTotal);
         Assert.Equal(1.01m, result.TotalAmount);
+    }
+
+    [Fact]
+    public async Task GetAllAsync_StatusAndInclusiveDateRangeFiltersBeforePagination()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        var fromDate = DateTimeOffset.UtcNow.AddDays(-2);
+        var toDate = DateTimeOffset.UtcNow.AddDays(-1);
+        var expected = CreateOrder(supplier, product, toDate);
+        expected.Status = PurchaseOrderStatus.Confirmed;
+        var outsideRange = CreateOrder(supplier, product, toDate.AddTicks(1));
+        outsideRange.Status = PurchaseOrderStatus.Confirmed;
+        var wrongStatus = CreateOrder(supplier, product, fromDate);
+        dbContext.PurchaseOrders.AddRange(expected, outsideRange, wrongStatus);
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var result = await service.GetAllAsync(new PurchaseOrderListQuery(
+            Status: PurchaseOrderStatus.Confirmed,
+            FromDate: fromDate,
+            ToDate: toDate,
+            Page: 1,
+            Limit: 1));
+
+        Assert.Equal([expected.Id], result.Items.Select(order => order.Id));
+        Assert.Equal(1, result.TotalItems);
+        Assert.Equal(1, result.TotalPages);
+        Assert.False(result.HasNextPage);
+    }
+
+    [Fact]
+    public async Task GetAllAsync_PageBeyondFilteredResult_ReturnsEmptyItemsWithMetadata()
+    {
+        await using var dbContext = TestDbContextFactory.Create();
+        var supplier = await SeedSupplierAsync(dbContext);
+        var product = await SeedProductAsync(dbContext, "LAPTOP-001", "Laptop");
+        dbContext.PurchaseOrders.Add(CreateOrder(supplier, product, DateTimeOffset.UtcNow));
+        await dbContext.SaveChangesAsync();
+        var service = CreateService(dbContext);
+
+        var result = await service.GetAllAsync(new PurchaseOrderListQuery(Page: 2, Limit: 1));
+
+        Assert.Empty(result.Items);
+        Assert.Equal(1, result.TotalItems);
+        Assert.Equal(1, result.TotalPages);
+        Assert.True(result.HasPreviousPage);
+        Assert.False(result.HasNextPage);
     }
 
     private static CreatePurchaseOrderRequest CreateRequest(Guid supplierId, Guid productId) =>

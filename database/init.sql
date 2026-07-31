@@ -1,4 +1,4 @@
-﻿CREATE TABLE IF NOT EXISTS "__EFMigrationsHistory" (
+CREATE TABLE IF NOT EXISTS "__EFMigrationsHistory" (
     "MigrationId" character varying(150) NOT NULL,
     "ProductVersion" character varying(32) NOT NULL,
     CONSTRAINT "PK___EFMigrationsHistory" PRIMARY KEY ("MigrationId")
@@ -502,6 +502,142 @@ BEGIN
     IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260723042249_InitialDatabaseSchema') THEN
     INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
     VALUES ('20260723042249_InitialDatabaseSchema', '8.0.22');
+    END IF;
+END $EF$;
+COMMIT;
+﻿START TRANSACTION;
+
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    DROP INDEX ix_sales_orders_ordered_at_utc;
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    DROP INDEX ix_sales_orders_status;
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    DROP INDEX ix_purchase_orders_ordered_at_utc;
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    DROP INDEX ix_purchase_orders_status;
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    DROP INDEX ix_products_category_id;
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    DROP INDEX ix_products_name;
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    DROP INDEX ix_customers_name;
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    CREATE EXTENSION IF NOT EXISTS pg_trgm;
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    CREATE INDEX ix_products_search_trgm
+    ON products
+    USING GIN ((name || ' ' || sku) gin_trgm_ops)
+    WHERE is_active;
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    CREATE INDEX ix_customers_search_trgm
+    ON customers
+    USING GIN ((name || ' ' || COALESCE(email, '') || ' ' || COALESCE(phone, '')) gin_trgm_ops)
+    WHERE is_active;
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    CREATE INDEX ix_sales_orders_ordered_at_utc_id ON sales_orders (ordered_at_utc DESC, id DESC);
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    CREATE INDEX ix_sales_orders_status_ordered_at_utc_id ON sales_orders (status, ordered_at_utc DESC, id DESC);
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    CREATE INDEX ix_purchase_orders_ordered_at_utc_id ON purchase_orders (ordered_at_utc DESC, id DESC);
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    CREATE INDEX ix_purchase_orders_status_ordered_at_utc_id ON purchase_orders (status, ordered_at_utc DESC, id DESC);
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    CREATE INDEX ix_products_active_category_name_id ON products (category_id, name, id) WHERE "is_active";
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    CREATE INDEX ix_products_active_name_id ON products (name, id) WHERE "is_active";
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    CREATE INDEX ix_customers_active_name_id ON customers (name, id) WHERE "is_active";
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260730115213_AddSearchFilterPaginationIndexes') THEN
+    INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+    VALUES ('20260730115213_AddSearchFilterPaginationIndexes', '8.0.22');
     END IF;
 END $EF$;
 COMMIT;

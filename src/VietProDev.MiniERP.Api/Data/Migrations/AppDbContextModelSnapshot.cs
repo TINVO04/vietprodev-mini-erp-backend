@@ -20,6 +20,7 @@ namespace VietProDev.MiniERP.Api.Data.Migrations
                 .HasAnnotation("ProductVersion", "8.0.22")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
+            NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
             modelBuilder.Entity("VietProDev.MiniERP.Api.Data.Entities.Category", b =>
@@ -95,13 +96,14 @@ namespace VietProDev.MiniERP.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Name")
-                        .HasDatabaseName("ix_customers_name");
-
                     b.HasIndex("Phone")
                         .IsUnique()
                         .HasDatabaseName("ux_customers_phone")
                         .HasFilter("\"phone\" IS NOT NULL");
+
+                    b.HasIndex("Name", "Id")
+                        .HasDatabaseName("ix_customers_active_name_id")
+                        .HasFilter("\"is_active\"");
 
                     b.ToTable("customers", (string)null);
                 });
@@ -252,18 +254,20 @@ namespace VietProDev.MiniERP.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CategoryId")
-                        .HasDatabaseName("ix_products_category_id");
-
-                    b.HasIndex("Name")
-                        .HasDatabaseName("ix_products_name");
-
                     b.HasIndex("Sku")
                         .IsUnique()
                         .HasDatabaseName("ux_products_sku");
 
                     b.HasIndex("UnitId")
                         .HasDatabaseName("ix_products_unit_id");
+
+                    b.HasIndex("Name", "Id")
+                        .HasDatabaseName("ix_products_active_name_id")
+                        .HasFilter("\"is_active\"");
+
+                    b.HasIndex("CategoryId", "Name", "Id")
+                        .HasDatabaseName("ix_products_active_category_name_id")
+                        .HasFilter("\"is_active\"");
 
                     b.ToTable("products", (string)null);
                 });
@@ -322,14 +326,16 @@ namespace VietProDev.MiniERP.Api.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_purchase_orders_order_number");
 
-                    b.HasIndex("OrderedAtUtc")
-                        .HasDatabaseName("ix_purchase_orders_ordered_at_utc");
-
-                    b.HasIndex("Status")
-                        .HasDatabaseName("ix_purchase_orders_status");
-
                     b.HasIndex("SupplierId")
                         .HasDatabaseName("ix_purchase_orders_supplier_id");
+
+                    b.HasIndex("OrderedAtUtc", "Id")
+                        .IsDescending()
+                        .HasDatabaseName("ix_purchase_orders_ordered_at_utc_id");
+
+                    b.HasIndex("Status", "OrderedAtUtc", "Id")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("ix_purchase_orders_status_ordered_at_utc_id");
 
                     b.ToTable("purchase_orders", null, t =>
                         {
@@ -475,14 +481,16 @@ namespace VietProDev.MiniERP.Api.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_sales_orders_order_number");
 
-                    b.HasIndex("OrderedAtUtc")
-                        .HasDatabaseName("ix_sales_orders_ordered_at_utc");
-
                     b.HasIndex("PaymentStatus")
                         .HasDatabaseName("ix_sales_orders_payment_status");
 
-                    b.HasIndex("Status")
-                        .HasDatabaseName("ix_sales_orders_status");
+                    b.HasIndex("OrderedAtUtc", "Id")
+                        .IsDescending()
+                        .HasDatabaseName("ix_sales_orders_ordered_at_utc_id");
+
+                    b.HasIndex("Status", "OrderedAtUtc", "Id")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("ix_sales_orders_status_ordered_at_utc_id");
 
                     b.ToTable("sales_orders", null, t =>
                         {

@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.PurchaseOrders.Dtos;
 
@@ -27,14 +28,16 @@ public sealed class PurchaseOrdersController(IPurchaseOrderService purchaseOrder
 
     [HttpGet]
     [ProducesResponseType(
-        typeof(ApiResponse<IReadOnlyList<PurchaseOrderResponse>>),
+        typeof(ApiResponse<PaginatedResponse<PurchaseOrderResponse>>),
         StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<IReadOnlyList<PurchaseOrderResponse>>>> GetAll(
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<ApiResponse<PaginatedResponse<PurchaseOrderResponse>>>> GetAll(
+        [FromQuery] PurchaseOrderListQuery query,
         CancellationToken cancellationToken)
     {
-        var purchaseOrders = await purchaseOrderService.GetAllAsync(cancellationToken);
+        var purchaseOrders = await purchaseOrderService.GetAllAsync(query, cancellationToken);
 
-        return Ok(ApiResponse<IReadOnlyList<PurchaseOrderResponse>>.SuccessResult(
+        return Ok(ApiResponse<PaginatedResponse<PurchaseOrderResponse>>.SuccessResult(
             purchaseOrders,
             "Purchase orders retrieved successfully."));
     }

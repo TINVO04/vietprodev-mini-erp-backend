@@ -68,10 +68,17 @@ public sealed class PurchaseOrderConfiguration : IEntityTypeConfiguration<Purcha
         builder.HasIndex(order => order.SupplierId)
             .HasDatabaseName("ix_purchase_orders_supplier_id");
 
-        builder.HasIndex(order => order.Status)
-            .HasDatabaseName("ix_purchase_orders_status");
+        builder.HasIndex(order => new
+        {
+            order.Status,
+            order.OrderedAtUtc,
+            order.Id
+        })
+            .IsDescending(false, true, true)
+            .HasDatabaseName("ix_purchase_orders_status_ordered_at_utc_id");
 
-        builder.HasIndex(order => order.OrderedAtUtc)
-            .HasDatabaseName("ix_purchase_orders_ordered_at_utc");
+        builder.HasIndex(order => new { order.OrderedAtUtc, order.Id })
+            .IsDescending(true, true)
+            .HasDatabaseName("ix_purchase_orders_ordered_at_utc_id");
     }
 }

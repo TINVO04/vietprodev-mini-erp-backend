@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
+using VietProDev.MiniERP.Api.Common.Pagination;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Data.Entities;
 using VietProDev.MiniERP.Api.Features.Categories.Dtos;
@@ -14,6 +15,46 @@ namespace VietProDev.MiniERP.Api.Tests.Integration.PurchaseOrders;
 
 public sealed class PurchaseOrderApiTests
 {
+    [Fact]
+    public async Task GetProducts_QueryBindsSearchCategoryFilterAndPaginationMetadata()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var expected = await CreateProductAsync(client, "Alpha Search Product");
+        await CreateProductAsync(client, "Beta Product");
+
+        var response = await client.GetAsync(
+            $"/api/products?search=alpha&categoryId={expected.CategoryId}&page=1&limit=1");
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content
+            .ReadFromJsonAsync<ApiResponse<PaginatedResponse<ProductResponse>>>();
+        var page = Assert.IsType<PaginatedResponse<ProductResponse>>(body?.Data);
+        Assert.Equal([expected.Id], page.Items.Select(item => item.Id));
+        Assert.Equal(1, page.Page);
+        Assert.Equal(1, page.Limit);
+        Assert.Equal(1, page.TotalItems);
+        Assert.Equal(1, page.TotalPages);
+    }
+
+    [Theory]
+    [InlineData("page=0")]
+    [InlineData("limit=101")]
+    public async Task GetProducts_InvalidPagination_ReturnsUnifiedBadRequest(string query)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync($"/api/products?{query}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.NotNull(body.Errors);
+    }
+
     [Fact]
     public async Task Create_ValidRequest_ReturnsCreatedDraftOrderWithBackendCalculatedTotals()
     {
@@ -44,6 +85,55 @@ public sealed class PurchaseOrderApiTests
     }
 
     [Fact]
+    public async Task GetAll_StatusFilterAndPagination_ReturnMatchingMetadata()
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+        var supplier = await CreateSupplierAsync(client);
+        var product = await CreateProductAsync(client);
+        var confirmedOrder = await CreatePurchaseOrderAsync(client, supplier.Id, product.Id);
+        await CreatePurchaseOrderAsync(client, supplier.Id, product.Id);
+        var confirmResponse = await client.PostAsync(
+            $"/api/purchase-orders/{confirmedOrder.Id}/confirm",
+            null);
+        confirmResponse.EnsureSuccessStatusCode();
+
+        var response = await client.GetAsync(
+            "/api/purchase-orders?status=Confirmed&page=1&limit=1");
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content
+            .ReadFromJsonAsync<ApiResponse<PaginatedResponse<PurchaseOrderResponse>>>();
+        var page = Assert.IsType<PaginatedResponse<PurchaseOrderResponse>>(body?.Data);
+        var listedOrder = Assert.Single(page.Items);
+        Assert.Equal(confirmedOrder.Id, listedOrder.Id);
+        Assert.Equal(PurchaseOrderStatus.Confirmed, listedOrder.Status);
+        Assert.Equal(1, page.TotalItems);
+        Assert.Equal(1, page.TotalPages);
+        Assert.Equal(1, page.Page);
+        Assert.Equal(1, page.Limit);
+    }
+
+    [Theory]
+    [InlineData("status=Invalid")]
+    [InlineData("fromDate=2026-07-31T00%3A00%3A00Z&toDate=2026-07-30T00%3A00%3A00Z")]
+    [InlineData("limit=101")]
+    public async Task GetAll_InvalidQuery_ReturnsUnifiedBadRequest(string query)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync($"/api/purchase-orders?{query}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.NotNull(body.Errors);
+    }
+
+    [Fact]
     public async Task GetAll_NoOrders_ReturnsUnifiedEmptyList()
     {
         await using var factory = new MiniErpApiFactory();
@@ -53,11 +143,13 @@ public sealed class PurchaseOrderApiTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content
-            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<PurchaseOrderResponse>>>();
+            .ReadFromJsonAsync<ApiResponse<PaginatedResponse<PurchaseOrderResponse>>>();
         Assert.NotNull(body);
         Assert.True(body.Success);
         Assert.Null(body.Errors);
-        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<PurchaseOrderResponse>>(body.Data));
+        var page = Assert.IsType<PaginatedResponse<PurchaseOrderResponse>>(body.Data);
+        Assert.Empty(page.Items);
+        Assert.Equal(0, page.TotalItems);
     }
 
     [Fact]
@@ -115,14 +207,14 @@ public sealed class PurchaseOrderApiTests
         firstResponse.EnsureSuccessStatusCode();
         secondResponse.EnsureSuccessStatusCode();
         var firstBody = await firstResponse.Content
-            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<PurchaseOrderResponse>>>();
+            .ReadFromJsonAsync<ApiResponse<PaginatedResponse<PurchaseOrderResponse>>>();
         var secondBody = await secondResponse.Content
-            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<PurchaseOrderResponse>>>();
-        var firstIds = Assert.IsAssignableFrom<IReadOnlyList<PurchaseOrderResponse>>(firstBody?.Data)
-            .Select(order => order.Id)
+            .ReadFromJsonAsync<ApiResponse<PaginatedResponse<PurchaseOrderResponse>>>();
+        var firstIds = Assert.IsType<PaginatedResponse<PurchaseOrderResponse>>(firstBody?.Data)
+            .Items.Select(order => order.Id)
             .ToArray();
-        var secondIds = Assert.IsAssignableFrom<IReadOnlyList<PurchaseOrderResponse>>(secondBody?.Data)
-            .Select(order => order.Id)
+        var secondIds = Assert.IsType<PaginatedResponse<PurchaseOrderResponse>>(secondBody?.Data)
+            .Items.Select(order => order.Id)
             .ToArray();
         Assert.Equal(expectedIds, firstIds);
         Assert.Equal(firstIds, secondIds);
@@ -142,10 +234,10 @@ public sealed class PurchaseOrderApiTests
 
         Assert.Equal(HttpStatusCode.OK, listResponse.StatusCode);
         var listBody = await listResponse.Content
-            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<PurchaseOrderResponse>>>();
+            .ReadFromJsonAsync<ApiResponse<PaginatedResponse<PurchaseOrderResponse>>>();
         Assert.True(listBody!.Success);
-        var listedOrder = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<PurchaseOrderResponse>>(
-            listBody.Data));
+        var listedOrder = Assert.Single(
+            Assert.IsType<PaginatedResponse<PurchaseOrderResponse>>(listBody.Data).Items);
         Assert.Equal(createdOrder.Id, listedOrder.Id);
 
         Assert.Equal(HttpStatusCode.OK, detailResponse.StatusCode);
@@ -670,9 +762,9 @@ public sealed class PurchaseOrderApiTests
         var ordersResponse = await client.GetAsync("/api/purchase-orders");
         ordersResponse.EnsureSuccessStatusCode();
         var ordersBody = await ordersResponse.Content
-            .ReadFromJsonAsync<ApiResponse<IReadOnlyList<PurchaseOrderResponse>>>();
-        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<PurchaseOrderResponse>>(
-            ordersBody?.Data));
+            .ReadFromJsonAsync<ApiResponse<PaginatedResponse<PurchaseOrderResponse>>>();
+        Assert.Empty(Assert.IsType<PaginatedResponse<PurchaseOrderResponse>>(
+            ordersBody?.Data).Items);
 
         var transactionsResponse = await client.GetAsync("/api/inventory/transactions");
         transactionsResponse.EnsureSuccessStatusCode();
