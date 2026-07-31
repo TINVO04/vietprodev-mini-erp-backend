@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VietProDev.MiniERP.Api.Common.Authorization;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Features.Payments.Dtos;
 
@@ -13,6 +14,7 @@ namespace VietProDev.MiniERP.Api.Features.Payments;
 public sealed class PaymentsController(IPaymentService paymentService) : ControllerBase
 {
     [HttpPost]
+    [Authorize(Policy = AuthorizationPolicies.PaymentCreate)]
     [ProducesResponseType(typeof(ApiResponse<PaymentResponse>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
@@ -37,6 +39,7 @@ public sealed class PaymentsController(IPaymentService paymentService) : Control
     }
 
     [HttpGet]
+    [Authorize(Policy = AuthorizationPolicies.PaymentRead)]
     [ProducesResponseType(
         typeof(ApiResponse<IReadOnlyList<PaymentResponse>>),
         StatusCodes.Status200OK)]
@@ -53,6 +56,7 @@ public sealed class PaymentsController(IPaymentService paymentService) : Control
     }
 
     [HttpGet("{id:guid}")]
+    [Authorize(Policy = AuthorizationPolicies.PaymentRead)]
     [ProducesResponseType(typeof(ApiResponse<PaymentResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<PaymentResponse>>> GetById(

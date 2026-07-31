@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using VietProDev.MiniERP.Api.Common.Authorization;
 using VietProDev.MiniERP.Api.Common.Responses;
 using VietProDev.MiniERP.Api.Data;
 using VietProDev.MiniERP.Api.Data.Entities;
@@ -47,11 +48,72 @@ public sealed class PaymentApiTests
             body.Message);
     }
 
+    [Theory]
+    [InlineData(SystemRoles.Manager)]
+    [InlineData(SystemRoles.Staff)]
+    public async Task Create_DisallowedRole_ReturnsUnifiedForbidden(string role)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateAuthenticatedClient(role);
+
+        var response = await client.PostAsJsonAsync(
+            PaymentsUrl(Guid.NewGuid()),
+            CreateRequest(25));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<object?>>();
+        Assert.NotNull(body);
+        Assert.False(body.Success);
+        Assert.Null(body.Data);
+        Assert.Equal("You do not have permission to access this resource.", body.Message);
+    }
+
+    [Theory]
+    [InlineData(SystemRoles.Staff)]
+    public async Task GetAll_DisallowedRole_ReturnsUnifiedForbidden(string role)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateAuthenticatedClient(role);
+
+        var response = await client.GetAsync(PaymentsUrl(Guid.NewGuid()));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(SystemRoles.Admin)]
+    [InlineData(SystemRoles.Accountant)]
+    public async Task Create_AllowedRole_ReachesBusinessEndpoint(string role)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateAuthenticatedClient(role);
+
+        var response = await client.PostAsJsonAsync(
+            PaymentsUrl(Guid.NewGuid()),
+            CreateRequest(25));
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(SystemRoles.Admin)]
+    [InlineData(SystemRoles.Manager)]
+    [InlineData(SystemRoles.Accountant)]
+    public async Task GetAll_AllowedRole_ReachesBusinessEndpoint(string role)
+    {
+        await using var factory = new MiniErpApiFactory();
+        using var client = factory.CreateAuthenticatedClient(role);
+
+        var response = await client.GetAsync(PaymentsUrl(Guid.NewGuid()));
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
     [Fact]
     public async Task Create_ValidPartialPayment_ReturnsCreatedAndPersistsPartialStatus()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
         var request = CreateRequest(
             40,
@@ -82,7 +144,7 @@ public sealed class PaymentApiTests
     public async Task Create_ExactRemainingPayment_TransitionsPartialOrderToPaidAndIsVisibleThroughApi()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
 
         var firstResponse = await client.PostAsJsonAsync(
@@ -107,7 +169,7 @@ public sealed class PaymentApiTests
     public async Task GetAll_ExistingPayments_ReturnsUnifiedStableOrderedList()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
         var firstCreateResponse = await client.PostAsJsonAsync(
             PaymentsUrl(order.Id),
@@ -135,7 +197,7 @@ public sealed class PaymentApiTests
     public async Task GetById_ExistingPayment_ReturnsUnifiedPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
         var createResponse = await client.PostAsJsonAsync(
             PaymentsUrl(order.Id),
@@ -157,7 +219,7 @@ public sealed class PaymentApiTests
     public async Task GetById_MissingPaymentOrWrongOrder_ReturnsUnifiedNotFound()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
         var createResponse = await client.PostAsJsonAsync(
             PaymentsUrl(order.Id),
@@ -177,7 +239,7 @@ public sealed class PaymentApiTests
     public async Task GetAll_OrderWithoutPayments_ReturnsUnifiedEmptyList()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory);
 
         var response = await client.GetAsync(PaymentsUrl(order.Id));
@@ -197,7 +259,7 @@ public sealed class PaymentApiTests
         decimal amount)
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory);
 
         var response = await client.PostAsJsonAsync(PaymentsUrl(order.Id), CreateRequest(amount));
@@ -210,7 +272,7 @@ public sealed class PaymentApiTests
     public async Task Create_InvalidMethod_ReturnsUnifiedBadRequestWithoutPersistingPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory);
 
         var response = await client.PostAsJsonAsync(
@@ -225,7 +287,7 @@ public sealed class PaymentApiTests
     public async Task Create_AmountExceedsScale_ReturnsUnifiedBadRequestWithoutPersistingPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory);
 
         var response = await client.PostAsJsonAsync(
@@ -240,7 +302,7 @@ public sealed class PaymentApiTests
     public async Task Create_OptionalTextExceedsLimits_ReturnsUnifiedBadRequestWithoutPersistingPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory);
 
         var response = await client.PostAsJsonAsync(
@@ -264,7 +326,7 @@ public sealed class PaymentApiTests
     public async Task Create_NullPayload_ReturnsUnifiedBadRequestWithoutPersistingPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, PaymentsUrl(order.Id))
@@ -288,7 +350,7 @@ public sealed class PaymentApiTests
     public async Task Create_MissingOrder_ReturnsUnifiedNotFound()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
 
         var response = await client.PostAsJsonAsync(
             PaymentsUrl(Guid.NewGuid()),
@@ -301,7 +363,7 @@ public sealed class PaymentApiTests
     public async Task GetAll_MissingOrder_ReturnsUnifiedNotFound()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
 
         var response = await client.GetAsync(PaymentsUrl(Guid.NewGuid()));
 
@@ -315,7 +377,7 @@ public sealed class PaymentApiTests
         SalesOrderStatus status)
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory, status: status);
 
         var response = await client.PostAsJsonAsync(PaymentsUrl(order.Id), CreateRequest(25));
@@ -328,7 +390,7 @@ public sealed class PaymentApiTests
     public async Task Create_Overpayment_ReturnsUnifiedConflictAndPreservesExistingState()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
         var firstResponse = await client.PostAsJsonAsync(
             PaymentsUrl(order.Id),
@@ -345,7 +407,7 @@ public sealed class PaymentApiTests
     public async Task Create_FullyPaidOrder_ReturnsUnifiedConflictWithoutAdditionalPayment()
     {
         await using var factory = new MiniErpApiFactory();
-        using var client = factory.CreateAuthenticatedClient();
+        using var client = factory.CreateAuthenticatedClient(SystemRoles.Admin);
         var order = await SeedSalesOrderAsync(factory, totalAmount: 100);
         var firstResponse = await client.PostAsJsonAsync(
             PaymentsUrl(order.Id),
