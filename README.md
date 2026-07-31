@@ -127,6 +127,48 @@ Authorization: Bearer YOUR_ACCESS_TOKEN
 
 Profile lấy user ID từ JWT đã được xác minh, sau đó đọc lại database và chỉ trả user đang active. Request không có token, token sai chữ ký, token hết hạn hoặc user đã inactive trả HTTP 401 theo unified API response. Password và password hash không xuất hiện trong response đăng ký, login hoặc profile.
 
+## Role và Permission
+
+Hệ thống dùng JWT role claims và ASP.NET Core authorization policies với bốn role canonical trong database:
+
+- `ADMIN`: toàn quyền, bao gồm xem danh sách role và gán role cho user.
+- `MANAGER`: đọc master data, xem order/payment/report và confirm/cancel order.
+- `STAFF`: đọc master data/order, tạo Sales Order/Purchase Order, nhập/xuất kho và xem tồn kho.
+- `ACCOUNTANT`: đọc master data/order, xem và tạo Payment, đồng thời được phép xem report.
+
+Hai API quản trị role chỉ dành cho `ADMIN`:
+
+```text
+GET  /api/roles
+POST /api/users/{id}/roles
+```
+
+Payload gán role dùng `roleId` lấy từ `GET /api/roles`:
+
+```json
+{
+  "roleId": "10000000-0000-0000-0000-000000000003"
+}
+```
+
+User đích phải tồn tại và đang active; role phải là một trong bốn role canonical. Gán lại cùng role là idempotent và không tạo duplicate row. Sau khi role được gán, access token cũ không tự thay đổi: user phải login lại để nhận JWT mới chứa role claim mới.
+
+| Nhóm API | Đọc | Tạo/cập nhật nghiệp vụ | Duyệt/quản trị |
+| --- | --- | --- | --- |
+| Role/User Role | `ADMIN` | `ADMIN` | `ADMIN` |
+| Sales/Purchase Order | `ADMIN`, `MANAGER`, `STAFF`, `ACCOUNTANT` | `ADMIN`, `STAFF` | Confirm/cancel: `ADMIN`, `MANAGER` |
+| Inventory | `ADMIN`, `MANAGER`, `STAFF` | Import/export: `ADMIN`, `STAFF` | — |
+| Payment | `ADMIN`, `MANAGER`, `ACCOUNTANT` | Create: `ADMIN`, `ACCOUNTANT` | — |
+| Customer/Supplier/Product/Category/Unit | Cả bốn role | `ADMIN`, `MANAGER` | `ADMIN`, `MANAGER` |
+| Report (Challenge 11) | `ADMIN`, `MANAGER`, `ACCOUNTANT` | — | — |
+
+Phân biệt lỗi authorization:
+
+- HTTP 401: không có token, token sai chữ ký, hết hạn hoặc không còn hợp lệ.
+- HTTP 403: token hợp lệ nhưng user không có role được policy yêu cầu.
+
+Register/login và health endpoint vẫn public; profile chỉ yêu cầu user đã xác thực.
+
 ## Customer API
 
 ```text
@@ -297,7 +339,7 @@ POST /api/sales-orders/{id}/confirm
 POST /api/sales-orders/{id}/cancel
 ```
 
-Tất cả Sales Order endpoints yêu cầu JWT Bearer token hợp lệ. Request không có token hoặc token không hợp lệ trả HTTP 401 theo unified API response; HTTP 403 được dùng khi endpoint có thêm authorization policy và user đã đăng nhập nhưng không đủ quyền. Role-based policy chi tiết được triển khai ở Challenge 10.
+Tất cả Sales Order endpoints yêu cầu JWT Bearer token hợp lệ. `ADMIN` và `STAFF` được tạo order; cả bốn role được xem danh sách/chi tiết; chỉ `ADMIN` hoặc `MANAGER` được confirm/cancel. Request không có token hoặc token không hợp lệ trả HTTP 401; token hợp lệ nhưng không đúng role trả HTTP 403 theo unified API response.
 
 Sales Order là đơn ghi nhận doanh nghiệp dự định bán những sản phẩm nào cho một Customer. Client chỉ gửi `customerId`, danh sách `productId` và `quantity`; backend lấy `sellingPrice` hiện tại làm giá bán snapshot, tự sinh `orderNumber`, tính `lineTotal` cho từng dòng và `totalAmount` cho toàn đơn. Customer và Product phải tồn tại, đang active; mỗi Product chỉ được xuất hiện một lần và tồn kho phải đủ ngay khi tạo đơn.
 
@@ -356,7 +398,7 @@ GET  /api/sales-orders/{salesOrderId}/payments
 GET  /api/sales-orders/{salesOrderId}/payments/{paymentId}
 ```
 
-Cả ba Payment endpoints yêu cầu JWT Bearer token hợp lệ. Request không có token hoặc token không hợp lệ trả HTTP 401 theo unified API response; HTTP 403 được dùng khi endpoint có thêm authorization policy và user đã đăng nhập nhưng không đủ quyền. Role-based policy chi tiết được triển khai ở Challenge 10.
+Cả ba Payment endpoints yêu cầu JWT Bearer token hợp lệ. `ADMIN` hoặc `ACCOUNTANT` được tạo Payment; `ADMIN`, `MANAGER` hoặc `ACCOUNTANT` được xem Payment. Request không có token hoặc token không hợp lệ trả HTTP 401; token hợp lệ nhưng không đúng role trả HTTP 403 theo unified API response.
 
 Payment ghi nhận số tiền Customer đã thanh toán cho một Sales Order. Chỉ Sales Order ở trạng thái `Confirmed` mới được nhận thanh toán. Một order `Draft`, `Cancelled`, đã `Paid` hoặc không tồn tại sẽ bị từ chối; tổng các Payment không được vượt `totalAmount` của order.
 
