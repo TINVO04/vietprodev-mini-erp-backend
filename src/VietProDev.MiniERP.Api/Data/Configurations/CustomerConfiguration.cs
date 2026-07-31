@@ -49,7 +49,8 @@ public sealed class CustomerConfiguration : IEntityTypeConfiguration<Customer>
             .HasFilter("\"phone\" IS NOT NULL")
             .HasDatabaseName("ux_customers_phone");
 
-        builder.HasIndex(customer => customer.Name)
-            .HasDatabaseName("ix_customers_name");
+        builder.HasIndex(customer => new { customer.Name, customer.Id })
+            .HasFilter("\"is_active\"")
+            .HasDatabaseName("ix_customers_active_name_id");
     }
 }
