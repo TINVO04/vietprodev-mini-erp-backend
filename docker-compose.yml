@@ -1,0 +1,56 @@
+name: vietprodev-mini-erp
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-vietprodev_mini_erp}
+      POSTGRES_USER: ${POSTGRES_USER:-mini_erp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./database/sample_data.sql:/docker-entrypoint-initdb.d/02-sample-data.sql:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - mini-erp-network
+
+  api:
+    image: vietprodev-mini-erp-api:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:-vietprodev_mini_erp};Username=${POSTGRES_USER:-mini_erp};Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      Jwt__Issuer: ${JWT_ISSUER:-VietProDev.MiniERP.Api}
+      Jwt__Audience: ${JWT_AUDIENCE:-VietProDev.MiniERP.Client}
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY in .env}
+      Jwt__ExpirationMinutes: ${JWT_EXPIRATION_MINUTES:-60}
+      Swagger__Enabled: ${SWAGGER_ENABLED:-true}
+      Reports__LowStockThreshold: ${LOW_STOCK_THRESHOLD:-10}
+      Jobs__DailySummary__Enabled: ${DAILY_SUMMARY_JOB_ENABLED:-true}
+      Jobs__DailySummary__RunAtUtc: ${DAILY_SUMMARY_RUN_AT_UTC:-01:00:00}
+    ports:
+      - "${API_PORT:-5088}:8080"
+    networks:
+      - mini-erp-network
+
+volumes:
+  postgres-data:
+
+networks:
+  mini-erp-network:
+    driver: bridge

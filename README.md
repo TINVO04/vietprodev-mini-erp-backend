@@ -1,39 +1,27 @@
 # VietProDev Mini ERP Backend
 
-Backend cho hệ thống Mini ERP, viết bằng ASP.NET Core Web API trên .NET 8.
+Backend cho hệ thống Mini ERP quản lý master data, tồn kho, mua hàng, bán hàng và thanh toán. API chạy trên .NET 8, lưu dữ liệu bằng PostgreSQL và có thể khởi động local hoặc bằng Docker Compose.
 
-Nền tảng hiện có:
+Phạm vi chính:
 
-- PostgreSQL và Entity Framework Core.
-- Schema Mini ERP, initial migration, SQL khởi tạo và sample data của Challenge 01.
-- Swagger/OpenAPI.
-- Unified API response và global exception handling.
-- Structured logging cho các nghiệp vụ Customer, Supplier, Category, Unit, Product và Inventory quan trọng.
-- Customer CRUD API với deactivation (soft delete).
-- Supplier CRUD API với deactivation (soft delete).
-- Category CRUD API với deactivation (soft delete).
-- Unit CRUD API với deactivation (soft delete).
-- Product CRUD API với deactivation (soft delete) và thông tin Category/Unit trong response.
-- Inventory API để nhập kho, xuất kho, xem tồn theo Product và xem lịch sử giao dịch.
-- Register, Login và Profile API với password hashing và JWT Bearer authentication.
-- Purchase Order API để tạo phiếu nháp, xem danh sách/chi tiết, xác nhận nhập kho hoặc hủy phiếu nháp.
-- Sales Order API để tạo đơn nháp, xem danh sách/chi tiết, xác nhận xuất kho hoặc hủy đơn nháp.
-- Payment API để ghi nhận thanh toán cho Sales Order đã xác nhận, theo dõi lịch sử và cập nhật trạng thái thanh toán atomically.
-- FluentValidation cho request DTO.
-- Automated tests bằng xUnit.
-- `GET /api/health`.
-- GitHub Actions để restore, build và test solution.
+- Customer, Supplier, Category, Unit và Product CRUD với deactivation thay cho xóa vật lý.
+- Nhập/xuất kho và lịch sử StockTransaction.
+- Purchase Order, Sales Order và Payment với transaction, rollback và kiểm soát concurrency trên PostgreSQL.
+- Register, Login, Profile, JWT Bearer và role-based authorization.
+- Search, filter, pagination, revenue report, low-stock report, CSV export và Daily Summary background job.
+- Unified API response, FluentValidation, global exception handling và structured logging.
+- Swagger/OpenAPI, health endpoint, xUnit tests và GitHub Actions CI.
+- Docker image multi-stage chạy non-root và Docker Compose stack gồm API cùng PostgreSQL.
 
 ## Công nghệ
 
-- C# 12, .NET 8.
-- ASP.NET Core Web API.
-- PostgreSQL.
-- Entity Framework Core và Npgsql.
-- JWT Bearer Authentication.
-- Swagger với Swashbuckle.
+- C# 12, .NET 8 và ASP.NET Core Web API.
+- PostgreSQL 16, Entity Framework Core 8 và Npgsql.
+- JWT Bearer Authentication và ASP.NET Core Authorization.
+- FluentValidation, Swagger/Swashbuckle và xUnit.
+- Docker, Docker Compose và GitHub Actions.
 
-## Chạy project
+## Chạy local
 
 Yêu cầu:
 
@@ -53,10 +41,19 @@ dotnet user-secrets set "Jwt:ExpirationMinutes" "60" --project src/VietProDev.Mi
 
 `Jwt:SigningKey` ở trên chỉ là placeholder hướng dẫn. Khi chạy thật, thay bằng secret ngẫu nhiên có ít nhất 32 byte UTF-8 và không đưa giá trị đó vào source code, tài liệu, log hoặc Git. `Jwt:ExpirationMinutes` phải nằm trong khoảng 1–1440 phút để tránh token có thời hạn vô hạn hoặc quá dài ngoài ý muốn.
 
-Restore, build và test:
+Restore dependency và áp dụng EF Core migrations vào database local:
 
 ```powershell
+dotnet tool restore
 dotnet restore VietProDev.MiniERP.sln
+dotnet ef database update --project src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj --startup-project src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
+```
+
+[`database/sample_data.sql`](database/sample_data.sql) là dữ liệu demo idempotent và không bắt buộc để API khởi động. Có thể chạy script này bằng PostgreSQL client sau khi migrations hoàn tất nếu cần dữ liệu mẫu.
+
+Build và test:
+
+```powershell
 dotnet build VietProDev.MiniERP.sln --configuration Release --no-restore
 dotnet test VietProDev.MiniERP.sln --configuration Release --no-build
 ```
@@ -69,9 +66,62 @@ dotnet run --project src/VietProDev.MiniERP.Api/VietProDev.MiniERP.Api.csproj
 
 Mặc định API chạy tại `http://localhost:5087`.
 
+## Chạy bằng Docker
+
+Yêu cầu:
+
+- Docker Desktop hoặc Docker Engine đang chạy.
+- Docker Compose standalone. Repository đã được kiểm tra với `docker-compose v5.1.0`; nếu máy chỉ có Compose plugin, có thể thay `docker-compose` bằng `docker compose` trong các lệnh dưới đây.
+
+Tạo file cấu hình local từ template:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+Trong `.env`, phải đặt giá trị ngẫu nhiên riêng cho `POSTGRES_PASSWORD` và `JWT_SIGNING_KEY`. JWT signing key cần có ít nhất 32 byte UTF-8. Không commit `.env`, password, signing key hoặc access token.
+
+Kiểm tra cấu hình, build image và chạy stack:
+
+```powershell
+docker-compose config
+docker-compose build
+docker-compose up --detach --wait
+docker-compose ps
+```
+
+Compose chạy API trong environment `Production`, bật Swagger bằng `SWAGGER_ENABLED=true` và chỉ start API sau khi PostgreSQL healthy. Các URL mặc định:
+
+- Health API: `http://localhost:5088/api/health`
+- Swagger UI: `http://localhost:5088/swagger/index.html`
+- OpenAPI JSON: `http://localhost:5088/swagger/v1/swagger.json`
+
+Xem log API hoặc toàn stack:
+
+```powershell
+docker-compose logs --follow api
+docker-compose logs
+```
+
+Dừng và xóa container/network nhưng giữ dữ liệu PostgreSQL:
+
+```powershell
+docker-compose down
+```
+
+PostgreSQL dùng named volume `vietprodev-mini-erp_postgres-data` và không publish port database ra host. Hai script [`database/init.sql`](database/init.sql) và [`database/sample_data.sql`](database/sample_data.sql) chỉ chạy khi volume PostgreSQL được tạo mới và còn rỗng. Muốn xóa dữ liệu, tạo lại schema và nạp lại sample data từ đầu:
+
+```powershell
+docker-compose down --volumes
+docker-compose up --detach --wait
+```
+
+Lệnh reset volume xóa toàn bộ dữ liệu PostgreSQL của Compose project này. Chỉ chạy khi không cần giữ dữ liệu hiện tại.
+
 ## Swagger
 
-Sau khi chạy project:
+Khi chạy API local:
 
 - Swagger UI: `http://localhost:5087/swagger/index.html`
 - OpenAPI JSON: `http://localhost:5087/swagger/v1/swagger.json`
@@ -242,7 +292,7 @@ Product response bao gồm `CategoryId`, `CategoryName`, `UnitId`, `UnitName` v�
 
 DELETE Product chỉ thực hiện deactivation (soft delete) bằng cách đặt `IsActive = false`, không xóa vật lý. Product inactive bị ẩn khỏi list/detail và không thể cập nhật hoặc deactivate lại. Product vẫn được phép deactivate khi đã có inventory, purchase order item, sales order item hoặc stock transaction vì các bản ghi và khóa ngoại lịch sử được giữ nguyên; các nghiệp vụ mới chỉ sử dụng Product active.
 
-Các API danh sách hiện trả dữ liệu active theo phạm vi CRUD của từng challenge. Search, filter, pagination và pagination metadata được triển khai tập trung ở Challenge 09 để giữ contract nhất quán cho toàn bộ module.
+Product và Customer list hỗ trợ search/pagination; Product còn hỗ trợ lọc theo Category. Sales Order và Purchase Order list hỗ trợ lọc theo status, khoảng ngày và pagination. Các collection dùng chung pagination metadata để giữ response contract nhất quán.
 
 ## Inventory API
 
@@ -257,7 +307,7 @@ Mỗi request nhập hoặc xuất kho yêu cầu `ProductId`, `Quantity` phù h
 
 Mỗi lần nhập/xuất bắt đầu database transaction, khóa Product row bằng PostgreSQL `FOR UPDATE` rồi kiểm tra Product vẫn active trước khi cập nhật Inventory. Product deactivation và Product update cũng khóa cùng row, ngăn import/export hoàn tất đồng thời với deactivation. Giao dịch thành công cập nhật Inventory và tạo đúng một StockTransaction với `ReferenceType = MANUAL`, `ReferenceId = null` trong cùng transaction. Export dùng atomic conditional update (`quantity >= requested quantity`) để ngăn tồn kho âm và bảo vệ khi có nhiều request xuất đồng thời. Request thiếu tồn trả HTTP 409 và không tạo lịch sử giao dịch.
 
-Lịch sử kho được sắp xếp mới nhất trước, projection trực tiếp kèm tên/SKU Product trong một truy vấn để tránh N+1. Search, filter và pagination cho lịch sử được bổ sung tập trung ở Challenge 09.
+Lịch sử kho được sắp xếp mới nhất trước và projection trực tiếp kèm tên/SKU Product trong một truy vấn để tránh N+1.
 
 Ví dụ nhập kho:
 
@@ -281,21 +331,16 @@ POST /api/purchase-orders/{id}/cancel
 
 Purchase Order là phiếu ghi nhận doanh nghiệp dự định nhập những sản phẩm nào từ một Supplier. Client chỉ gửi `supplierId`, danh sách `productId`, `quantity` và `unitPrice`; backend tự sinh `orderNumber`, tính `lineTotal` cho từng dòng và `totalAmount` cho toàn phiếu. Supplier và Product phải tồn tại, đang active; mỗi Product chỉ được xuất hiện một lần trong cùng request.
 
-Ví dụ tạo Purchase Order:
+Ví dụ tạo Purchase Order bằng Supplier và Product trong [`database/sample_data.sql`](database/sample_data.sql):
 
 ```json
 {
-  "supplierId": "60000000-0000-0000-0000-000000000001",
+  "supplierId": "40000000-0000-0000-0000-000000000001",
   "items": [
     {
       "productId": "70000000-0000-0000-0000-000000000001",
       "quantity": 2.500,
-      "unitPrice": 15.00
-    },
-    {
-      "productId": "70000000-0000-0000-0000-000000000002",
-      "quantity": 3.000,
-      "unitPrice": 10.00
+      "unitPrice": 3000.00
     }
   ]
 }
@@ -319,7 +364,7 @@ Trên PostgreSQL, service khóa Purchase Order và các Product liên quan bằn
 
 ### Kiểm tra bằng Swagger
 
-Sau khi chạy API ở môi trường Development, mở Swagger UI và kiểm tra theo thứ tự:
+Sau khi chạy API và mở Swagger UI, kiểm tra theo thứ tự:
 
 1. Dùng API Supplier/Product để lấy một Supplier active và các Product active.
 2. Gọi `POST /api/purchase-orders`; xác minh HTTP 201, trạng thái `Draft`, items và totals do backend tính.
@@ -344,19 +389,15 @@ Tất cả Sales Order endpoints yêu cầu JWT Bearer token hợp lệ. `ADMIN`
 
 Sales Order là đơn ghi nhận doanh nghiệp dự định bán những sản phẩm nào cho một Customer. Client chỉ gửi `customerId`, danh sách `productId` và `quantity`; backend lấy `sellingPrice` hiện tại làm giá bán snapshot, tự sinh `orderNumber`, tính `lineTotal` cho từng dòng và `totalAmount` cho toàn đơn. Customer và Product phải tồn tại, đang active; mỗi Product chỉ được xuất hiện một lần và tồn kho phải đủ ngay khi tạo đơn.
 
-Ví dụ tạo Sales Order:
+Ví dụ tạo Sales Order bằng Customer và Product trong [`database/sample_data.sql`](database/sample_data.sql):
 
 ```json
 {
-  "customerId": "50000000-0000-0000-0000-000000000001",
+  "customerId": "30000000-0000-0000-0000-000000000001",
   "items": [
     {
       "productId": "70000000-0000-0000-0000-000000000001",
       "quantity": 2.500
-    },
-    {
-      "productId": "70000000-0000-0000-0000-000000000002",
-      "quantity": 3.000
     }
   ]
 }
@@ -378,7 +419,7 @@ Confirm chạy trong một database transaction. Cập nhật toàn bộ Invento
 
 ### Kiểm tra bằng Swagger
 
-Sau khi chạy API ở môi trường Development, mở Swagger UI và kiểm tra theo thứ tự:
+Sau khi chạy API và mở Swagger UI, kiểm tra theo thứ tự:
 
 1. Gọi một Sales Order endpoint khi chưa Authorize; xác minh HTTP 401 theo unified response.
 2. Register/Login một user thử, nhấn **Authorize** và nhập access token như hướng dẫn JWT ở trên.
@@ -447,7 +488,7 @@ Partial ──payment còn thiếu một phần──> Partial
 Partial ──payment đủ phần còn lại─────> Paid
 ```
 
-Payment không thay đổi trạng thái nghiệp vụ `Draft`, `Confirmed`, `Cancelled` của Sales Order. Challenge này không hỗ trợ sửa/xóa Payment, refund, external payment gateway, webhook hoặc accounting ledger; vì vậy trạng thái thanh toán chỉ tiến từ `Unpaid` đến `Partial` rồi `Paid`.
+Payment không thay đổi trạng thái nghiệp vụ `Draft`, `Confirmed`, `Cancelled` của Sales Order. Phạm vi hiện tại không hỗ trợ sửa/xóa Payment, refund, external payment gateway, webhook hoặc accounting ledger; vì vậy trạng thái thanh toán chỉ tiến từ `Unpaid` đến `Partial` rồi `Paid`.
 
 ### Transaction, rollback và concurrency
 
@@ -476,6 +517,12 @@ Row lock serialize các request cùng thanh toán cho một Sales Order. Nếu h
 9. Dùng Sales Order ID không tồn tại; xác minh POST và GET đều trả HTTP 404.
 
 Chỉ dùng reference/note giả khi kiểm tra thủ công. Không đưa dữ liệu giao dịch thật, connection string, database password, JWT hoặc access token vào README, issue, Pull Request, log hay screenshot công khai.
+
+## Transaction handling
+
+Các nghiệp vụ thay đổi tồn kho, confirm Purchase/Sales Order và tạo Payment dùng database transaction. Inventory, StockTransaction, trạng thái order và Payment chỉ được commit khi toàn bộ bước liên quan thành công; exception trước commit làm rollback toàn bộ thay đổi.
+
+Trên PostgreSQL, service dùng `FOR UPDATE`, thứ tự khóa Product ổn định, batched locking, conditional updates và unique constraints để ngăn double-confirm, tồn kho âm, overpayment và duplicate dữ liệu trong các request đồng thời. Automated PostgreSQL tests kiểm tra rollback bằng DbContext độc lập và các race condition chính. Chi tiết từng flow nằm trong các mục Inventory, Purchase Order, Sales Order và Payment ở trên.
 
 ## Search, filter và pagination
 
@@ -513,7 +560,7 @@ Các query dùng `Count`, stable ordering, `Skip`/`Take` và DTO projection tr�
 
 ## Report, export và background job
 
-Challenge 11 cung cấp ba API báo cáo/xuất dữ liệu và một API chạy job thủ công:
+Hệ thống cung cấp ba API báo cáo/xuất dữ liệu và một API chạy job thủ công:
 
 ```http
 GET  /api/reports/revenue?fromDate=2026-07-01&toDate=2026-07-31
@@ -583,7 +630,7 @@ Chạy toàn bộ test:
 dotnet test VietProDev.MiniERP.sln --configuration Release
 ```
 
-Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử, Purchase Order, Sales Order, Payment, Search/Filter/Pagination, Report/Export và Daily Summary Job. Listing tests xác minh defaults, boundaries, stable ordering, active-only behavior, query binding, enum/date validation, metadata và unified errors; PostgreSQL evidence xác minh runtime indexes, wildcard-safe case-insensitive search và inclusive combined order filters. Payment có unit/HTTP tests cho validation, business rules, status transitions, stable query ordering và unified response; PostgreSQL tests xác minh atomic save, rollback sau save và concurrent overpayment prevention. Purchase Order và Sales Order có PostgreSQL evidence cho rollback, concurrent transitions, master-data deactivation races, deterministic locking, deadlock safety và order-number uniqueness. Challenge 11 tests bao phủ UTC date boundaries, zero-day revenue, distinct paid orders, missing Inventory, configurable threshold, UTF-8 BOM/RFC 4180 CSV, authorization, scheduler calculation, failure logging, hosted-service recovery, idempotent rerun và unique summary-date index trên PostgreSQL.
+Test project bao phủ validation, email normalization, uniqueness, register/login/profile, JWT validation, PostgreSQL concurrent registration, password hashing, not-found, success cases, deactivation, active Category/Unit reference, import/export inventory, bảo toàn lịch sử, Purchase Order, Sales Order, Payment, Search/Filter/Pagination, Report/Export, Daily Summary Job và Swagger configuration. Listing tests xác minh defaults, boundaries, stable ordering, active-only behavior, query binding, enum/date validation, metadata và unified errors; PostgreSQL evidence xác minh runtime indexes, wildcard-safe case-insensitive search và inclusive combined order filters. Payment có unit/HTTP tests cho validation, business rules, status transitions, stable query ordering và unified response; PostgreSQL tests xác minh atomic save, rollback sau save và concurrent overpayment prevention. Purchase Order và Sales Order có PostgreSQL evidence cho rollback, concurrent transitions, master-data deactivation races, deterministic locking, deadlock safety và order-number uniqueness. Report/job tests bao phủ UTC date boundaries, zero-day revenue, distinct paid orders, missing Inventory, configurable threshold, UTF-8 BOM/RFC 4180 CSV, authorization, scheduler calculation, failure logging, hosted-service recovery, idempotent rerun và unique summary-date index trên PostgreSQL.
 
 PostgreSQL integration tests đọc connection string từ biến môi trường `InventoryIntegrationTests__ConnectionString`. Nếu biến chưa được cấu hình, các test này được đánh dấu skip thay vì dùng connection string hard-code. Có thể nạp connection string đã lưu trong User Secrets vào riêng tiến trình PowerShell hiện tại, chạy test rồi xóa biến môi trường mà không in secret:
 
@@ -610,7 +657,7 @@ finally {
 }
 ```
 
-Không dùng lệnh in giá trị biến môi trường hoặc User Secrets vào log. Payment PostgreSQL suite hiện có 4 test atomicity/rollback/concurrency; full PostgreSQL regression suite có 34 test, bao gồm Sales Order Confirm rollback evidence và 2 test Challenge 11 cho report translation, runtime migration, CSV export, Daily Summary rerun cùng unique index.
+Không dùng lệnh in giá trị biến môi trường hoặc User Secrets vào log. Payment PostgreSQL suite có 4 test atomicity/rollback/concurrency; full PostgreSQL regression suite đã được kiểm tra với 34 test, gồm Sales Order Confirm rollback evidence và 2 test report/job cho query translation, runtime migration, CSV export, Daily Summary rerun cùng unique index.
 
 ## Health API
 
@@ -633,7 +680,7 @@ Response mẫu:
 }
 ```
 
-Health endpoint hiện kiểm tra API đang chạy. Database health check sẽ được bổ sung khi có yêu cầu nghiệp vụ phù hợp.
+Health endpoint là liveness check của API và không truy vấn database. Trong Docker, PostgreSQL có health check riêng bằng `pg_isready`; Compose dùng kết quả đó để điều phối thứ tự khởi động.
 
 ## Git workflow
 
@@ -647,19 +694,33 @@ Pull Request tạo vào `develop`. Khi dùng stacked branch, PR tạm thời tr�
 
 Workflow tại [`.github/workflows/dotnet-ci.yml`](.github/workflows/dotnet-ci.yml) chạy restore, Release build và automated tests cho Pull Request.
 
-## Database artifacts
+## Database design và artifacts
+
+Schema tách master data, order, inventory, payment và identity thành các bảng có khóa ngoại rõ ràng:
+
+- Product thuộc một Category và một Unit; mỗi Product có tối đa một Inventory row.
+- Purchase Order/Sales Order dùng quan hệ header-item; item giữ quantity, unit price và line total tại thời điểm tạo.
+- StockTransaction lưu biến động kho và reference đến nghiệp vụ nguồn mà không phụ thuộc cascade delete.
+- Payment thuộc Sales Order; User và Role liên kết many-to-many qua UserRole.
+- Daily Summary lưu một snapshot cho mỗi ngày UTC và có unique index theo summary date.
+
+Các giá trị tiền/số lượng dùng PostgreSQL `numeric`; timestamps nghiệp vụ dùng UTC. Unique constraints bảo vệ SKU, order number, email, role assignment và summary date. Master data dùng `is_active` để giữ lịch sử thay vì xóa vật lý. Chi tiết quan hệ, index và chính sách vòng đời dữ liệu nằm trong tài liệu database.
+
+Artifacts:
 
 - Migration ban đầu: [`src/VietProDev.MiniERP.Api/Data/Migrations/20260723042249_InitialDatabaseSchema.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260723042249_InitialDatabaseSchema.cs).
 - Migration search/filter/pagination indexes: [`src/VietProDev.MiniERP.Api/Data/Migrations/20260730115213_AddSearchFilterPaginationIndexes.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260730115213_AddSearchFilterPaginationIndexes.cs).
+- Migration role seed: [`src/VietProDev.MiniERP.Api/Data/Migrations/20260731035530_SeedCanonicalSystemRoles.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260731035530_SeedCanonicalSystemRoles.cs).
 - Migration Daily Summary: [`src/VietProDev.MiniERP.Api/Data/Migrations/20260731062222_AddDailySummaries.cs`](src/VietProDev.MiniERP.Api/Data/Migrations/20260731062222_AddDailySummaries.cs).
 - Schema SQL: [`database/init.sql`](database/init.sql).
 - Sample data: [`database/sample_data.sql`](database/sample_data.sql).
-- Phân tích database và chính sách vòng đời dữ liệu: [`docs/database_analysis.md`](docs/database_analysis.md).
+- Phân tích database: [`docs/database_analysis.md`](docs/database_analysis.md).
 - ERD: [`docs/erd.png`](docs/erd.png).
+- Báo cáo cuối dự án: [`docs/final_report.md`](docs/final_report.md).
 
 ## Lưu ý
 
 - Không commit password, connection string thật, JWT signing key hoặc access token.
 - Database schema được quản lý bằng EF Core migrations trong project API.
 - Master data dùng `is_active` để deactivation trong luồng nghiệp vụ; không xóa vật lý mặc định.
-- Các trường actor audit được hoãn đến khi authentication và user context được triển khai.
+- Các trường actor audit chi tiết không nằm trong phạm vi hiện tại; timestamps và nghiệp vụ chính vẫn được lưu theo schema.
