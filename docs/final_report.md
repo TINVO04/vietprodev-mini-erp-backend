@@ -58,7 +58,7 @@ Daily Summary tổng hợp ngày UTC trước đó. Scheduler chạy theo giờ 
 
 ## 7. Kiểm tra đã thực hiện
 
-Automated tests bao phủ unit, HTTP integration và PostgreSQL integration cho validation, authorization, transaction, rollback, concurrency, query translation, indexes, report/export và background job. Trước Challenge 12, Release build đạt 0 warning/0 error; non-PostgreSQL regression đạt 504/504 và PostgreSQL regression đạt 34/34. Challenge 12 bổ sung hai test Swagger configuration trong Production và đạt 2/2.
+Automated tests bao phủ unit, HTTP integration và PostgreSQL integration cho validation, authorization, transaction, rollback, concurrency, query translation, indexes, report/export, background job và Swagger configuration trong Production. Final verification đạt Release build 0 warning/0 error, non-PostgreSQL regression 506/506 và PostgreSQL regression 34/34.
 
 Docker runtime đã được kiểm tra trên volume PostgreSQL mới:
 
