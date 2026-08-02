@@ -331,21 +331,16 @@ POST /api/purchase-orders/{id}/cancel
 
 Purchase Order là phiếu ghi nhận doanh nghiệp dự định nhập những sản phẩm nào từ một Supplier. Client chỉ gửi `supplierId`, danh sách `productId`, `quantity` và `unitPrice`; backend tự sinh `orderNumber`, tính `lineTotal` cho từng dòng và `totalAmount` cho toàn phiếu. Supplier và Product phải tồn tại, đang active; mỗi Product chỉ được xuất hiện một lần trong cùng request.
 
-Ví dụ tạo Purchase Order:
+Ví dụ tạo Purchase Order bằng Supplier và Product trong [`database/sample_data.sql`](database/sample_data.sql):
 
 ```json
 {
-  "supplierId": "60000000-0000-0000-0000-000000000001",
+  "supplierId": "40000000-0000-0000-0000-000000000001",
   "items": [
     {
       "productId": "70000000-0000-0000-0000-000000000001",
       "quantity": 2.500,
-      "unitPrice": 15.00
-    },
-    {
-      "productId": "70000000-0000-0000-0000-000000000002",
-      "quantity": 3.000,
-      "unitPrice": 10.00
+      "unitPrice": 3000.00
     }
   ]
 }
@@ -394,19 +389,15 @@ Tất cả Sales Order endpoints yêu cầu JWT Bearer token hợp lệ. `ADMIN`
 
 Sales Order là đơn ghi nhận doanh nghiệp dự định bán những sản phẩm nào cho một Customer. Client chỉ gửi `customerId`, danh sách `productId` và `quantity`; backend lấy `sellingPrice` hiện tại làm giá bán snapshot, tự sinh `orderNumber`, tính `lineTotal` cho từng dòng và `totalAmount` cho toàn đơn. Customer và Product phải tồn tại, đang active; mỗi Product chỉ được xuất hiện một lần và tồn kho phải đủ ngay khi tạo đơn.
 
-Ví dụ tạo Sales Order:
+Ví dụ tạo Sales Order bằng Customer và Product trong [`database/sample_data.sql`](database/sample_data.sql):
 
 ```json
 {
-  "customerId": "50000000-0000-0000-0000-000000000001",
+  "customerId": "30000000-0000-0000-0000-000000000001",
   "items": [
     {
       "productId": "70000000-0000-0000-0000-000000000001",
       "quantity": 2.500
-    },
-    {
-      "productId": "70000000-0000-0000-0000-000000000002",
-      "quantity": 3.000
     }
   ]
 }
